@@ -1,0 +1,344 @@
+const assert = require("node:assert/strict");
+const Module = require("node:module");
+
+const notices = [];
+const copied = [];
+let clipboardFailure = false;
+let lastModal;
+const pickers = [];
+const createdFiles = [];
+let createFailure = false;
+
+class FakeElement {
+  constructor(tag = "div", options = {}) {
+    this.tag = tag;
+    this.cls = options.cls || ""; this.textContent=options.text||"";
+    this.children = [];
+    this.handlers = {};
+    this.style = {};
+    this.value = options.attr?.value ?? "";
+    this.ownerDocument = global.document;
+  }
+  focus() {}
+  empty() { this.children = []; }
+  addClass() {}
+  removeClass() {}
+  setAttribute() {}
+  createDiv(options = {}) { return this.append("div", options); }
+  createEl(tag, options = {}) { return this.append(tag, options); }
+  createSpan(options = {}) { return this.append("span", options); }
+  append(tag, options) {
+    const child = new FakeElement(tag, options);
+    this.children.push(child);
+    return child;
+  }
+  addEventListener(name, handler) { this.handlers[name] = handler; }
+  find(cls) {
+    if (this.cls.split(" ").includes(cls)) return this;
+    for (const child of this.children) {
+      const match = child.find(cls);
+      if (match) return match;
+    }
+    return null;
+  }
+  findAll(cls) {
+    return [
+      ...(this.cls.split(" ").includes(cls) ? [this] : []),
+      ...this.children.flatMap(child => child.findAll(cls))
+    ];
+  }
+  click(shiftKey = false, altKey = false) {
+    assert(this.handlers.click, `missing click handler on ${this.cls}`);
+    this.handlers.click({ shiftKey, altKey });
+  }
+}
+
+class TFolder {
+  constructor(path, parent = null) {
+    this.path = path;
+    this.name = path.split("/").pop() || "Vault root";
+    this.parent = parent;
+    this.children = [];
+  }
+}
+class TFile {
+  constructor(path, parent, mtime = 0) {
+    this.path = path; this.parent = parent; this.extension = "md";
+    this.basename = path.split("/").at(-1).slice(0,-3); this.stat = { mtime };
+  }
+}
+class Plugin {
+  constructor(app) { this.app = app; this.commands = []; }
+  async loadData() { return null; }
+  async saveData() {}
+  addSettingTab() {}
+  addRibbonIcon() {}
+  addCommand(command) { this.commands.push(command); }
+  registerEvent() {}
+}
+class Modal {
+  constructor(app) {
+    this.app = app;
+    this.contentEl = new FakeElement();
+    lastModal = this;
+  }
+  open() { this.onOpen(); }
+  close() { if(this.onClose)this.onClose(); }
+}
+class PluginSettingTab {
+  constructor(app, plugin) { this.app = app; this.plugin = plugin; }
+}
+const obsidian = {
+  Plugin, Modal, PluginSettingTab, TFolder, TFile,
+  Notice: class { constructor(message) { notices.push(message); } },
+  setIcon() {},
+  normalizePath: path => path,
+  Platform: { isMobile: false }
+};
+const originalLoad = Module._load;
+Module._load = function (request, parent, isMain) {
+  if (request === "obsidian") return obsidian;
+  return originalLoad.call(this, request, parent, isMain);
+};
+const NavigatorPlugin = require("../main.js").default;
+Module._load = originalLoad;
+
+Object.defineProperty(global, "navigator", { configurable: true, value: {
+  clipboard: {
+    async writeText(value) {
+      if (clipboardFailure) throw new Error("clipboard unavailable");
+      copied.push(value);
+    }
+  }
+} });
+let frameId = 0;
+const frames = new Map();
+function queueFrame(fn) { frames.set(++frameId, fn); return frameId; }
+function cancelFrame(id) { frames.delete(id); }
+global.window = { setTimeout: queueFrame, clearTimeout: cancelFrame,
+  requestAnimationFrame: queueFrame, cancelAnimationFrame: cancelFrame };
+function flushFrames() {
+  while (frames.size) {
+    const [id, callback] = frames.entries().next().value;
+    frames.delete(id); callback();
+  }
+}
+global.document = {
+  createElement(tag) {
+    assert.equal(tag, "input");
+    const picker = {
+      files: [],
+      handlers: {},
+      addEventListener(name, handler) { this.handlers[name] = handler; },
+      click() { this.opened = true; }
+    };
+    pickers.push(picker);
+    return picker;
+  }
+};
+
+const root = new TFolder("/");
+const inbox = new TFolder("00 Inbox", root);
+const nested = new TFolder("00 Inbox/Projects", inbox);
+root.children.push(inbox);
+inbox.children.push(nested);
+const byPath = { "00 Inbox": inbox, "00 Inbox/Projects": nested };
+const app = {
+  vault: {
+    getRoot: () => root,
+    getName: () => "FJG Vault",
+    getAbstractFileByPath: path => byPath[path] || null,
+    async createBinary(path, bytes) {
+      if (createFailure) throw new Error("disk unavailable");
+      if (byPath[path]) throw new Error("file exists");
+      createdFiles.push({ path, bytes: [...new Uint8Array(bytes)] });
+      byPath[path] = { path };
+    },
+    on() {}, offref() {}
+  },
+  metadataCache: { on() {}, offref() {}, resolvedLinks: {} },
+  workspace: {
+    getActiveFile: () => null,
+    on() {}, offref() {},
+    onLayoutReady() {}
+  }
+};
+
+async function main() {
+  const plugin = new NavigatorPlugin(app);
+  await plugin.onload();
+  const command = plugin.commands.find(cmd => cmd.id === "open-folder-navigator");
+  assert(command);
+  assert.deepEqual(command.hotkeys, [{ modifiers: ["Mod", "Shift"], key: "J" }]);
+
+  // The shortcut command opens from the vault root with no active note.
+  command.callback();
+  assert.equal(lastModal.folder, root);
+  const firstModal = lastModal;
+  const toggle = firstModal.contentEl.find("fjg-note-toolbar-modal__folder-toggle");
+  assert(toggle);
+
+  // Shift-click on a root folder copies its vault-relative path without expanding it.
+  toggle.click(true);
+  await Promise.resolve();
+  assert.equal(copied.at(-1), "00 Inbox");
+  assert.equal(firstModal.expandedRootFolderPaths.size, 0);
+
+  // Shift-Option takes precedence over Shift-only even for top-level groups.
+  const copiedBeforeImport = copied.length;
+  toggle.click(true, true);
+  assert.equal(pickers.length, 0);
+  const uploadTop=lastModal;
+  assert.equal(uploadTop.folder,inbox);
+  assert.equal(uploadTop.contentEl.find("fjg-note-toolbar-upload__destination").textContent,"00 Inbox");
+  uploadTop.contentEl.find("mod-cta").click();
+  assert.equal(pickers.length,1);
+  assert(pickers[0].opened);
+  assert.equal(copied.length, copiedBeforeImport);
+  assert.equal(firstModal.expandedRootFolderPaths.size, 0);
+  pickers[0].handlers.change(); // Cancel: no selected file and no write.
+  assert.equal(createdFiles.length, 0);
+
+  // Normal click expands; a nested row Shift-click copies and does not navigate.
+  toggle.click(false);
+  assert(firstModal.expandedRootFolderPaths.has("00 Inbox"));
+  const rows = firstModal.contentEl.findAll("fjg-note-toolbar-modal__row");
+  assert.equal(rows.length, 1);
+  rows[0].click(true);
+  await Promise.resolve();
+  assert.equal(copied.at(-1), "00 Inbox/Projects");
+  assert.equal(firstModal.folder, root);
+
+  // A nested folder receives the selected local file; an existing name gets
+  // a numbered destination while its original file remains untouched.
+  byPath["00 Inbox/Projects/agenda.pdf"] = { path: "00 Inbox/Projects/agenda.pdf" };
+  const localBytes = new Uint8Array([1, 2, 3]);
+  const localFile = {
+    name: "agenda.pdf",
+    async arrayBuffer() { return localBytes.buffer; }
+  };
+  rows[0].click(true, true);
+  const uploadNested=lastModal;
+  assert.equal(uploadNested.folder,nested);
+  assert.equal(uploadNested.contentEl.find("fjg-note-toolbar-upload__destination").textContent,"00 Inbox/Projects");
+  uploadNested.contentEl.find("mod-cta").click();
+  assert.equal(pickers.length, 2);
+  assert.equal(copied.length, copiedBeforeImport + 1);
+  assert.equal(firstModal.folder, root);
+  pickers[1].files = [localFile];
+  pickers[1].handlers.change();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(createdFiles, [{
+    path: "00 Inbox/Projects/agenda 2.pdf",
+    bytes: [1, 2, 3]
+  }]);
+  assert(byPath["00 Inbox/Projects/agenda.pdf"]);
+  assert.equal(notices.at(-1), "Added 00 Inbox/Projects/agenda 2.pdf.");
+
+  // Drop path shares destination and collision protection; cancel does not write.
+  const beforeDrop=createdFiles.length;
+  uploadNested.contentEl.find("fjg-note-toolbar-upload__drop").handlers.drop({preventDefault(){},stopPropagation(){},dataTransfer:{files:[localFile]}});
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(createdFiles[beforeDrop].path,"00 Inbox/Projects/agenda 3.pdf");
+  assert.deepEqual([...localBytes],[1,2,3]);
+  plugin.chooseFileForFolder(inbox);
+  const canceled=lastModal;
+  canceled.close();
+  canceled.enqueue([localFile]);
+  assert.equal(createdFiles.length,beforeDrop+1);
+  const stale=new TFolder("gone");
+  assert.equal(await plugin.importFileIntoFolder(stale,localFile),null);
+  assert.match(notices.at(-1),/destination folder no longer exists/);
+
+  // Root and top-level destinations also receive drop imports correctly.
+  plugin.chooseFileForFolder(root);
+  const rootUpload=lastModal;
+  rootUpload.enqueue([{name:"root-fixture.txt",async arrayBuffer(){return localBytes.buffer}}]);
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(createdFiles.at(-1).path,"root-fixture.txt");
+  plugin.chooseFileForFolder(inbox);
+  const topUpload=lastModal;
+  topUpload.enqueue([{name:"top-fixture.txt",async arrayBuffer(){return localBytes.buffer}}]);
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(createdFiles.at(-1).path,"00 Inbox/top-fixture.txt");
+  const beforeEmpty=createdFiles.length;
+  topUpload.contentEl.find("fjg-note-toolbar-upload__drop").handlers.drop({preventDefault(){},stopPropagation(){},dataTransfer:{files:[]}});
+  assert.equal(createdFiles.length,beforeEmpty);
+  await plugin.importFileIntoFolder(nested,{name:"unreadable.txt",async arrayBuffer(){throw new Error("read unavailable")}});
+  assert.equal(createdFiles.length,beforeEmpty);
+  assert.equal(notices.at(-1),"Could not attach file: read unavailable");
+
+  // Write failure is reported and creates no new destination.
+  createFailure = true;
+  const writesBeforeError = createdFiles.length;
+  await plugin.importFileIntoFolder(nested, {
+    name: "broken.pdf",
+    async arrayBuffer() { return localBytes.buffer; }
+  });
+  assert.equal(createdFiles.length, writesBeforeError);
+  assert.equal(notices.at(-1), "Could not attach file: disk unavailable");
+  createFailure = false;
+  const workingDocument = global.document;
+  global.document = { createElement() { throw new Error("picker unavailable"); } };
+  plugin.chooseFileForFolder(nested);
+  lastModal.contentEl.find("mod-cta").click();
+  assert.equal(notices.at(-1), "Could not open file picker.");
+  global.document = workingDocument;
+
+  // Normal click still navigates to the nested folder.
+  rows[0].click(false);
+  assert.equal(firstModal.folder, nested);
+
+  // Reopening after dismissal starts fresh, still without an active note.
+  firstModal.close();
+  command.callback();
+  assert.notEqual(lastModal, firstModal);
+  assert.equal(lastModal.folder, root);
+  lastModal.close();
+  command.callback();
+  assert.equal(lastModal.folder, root);
+
+  // Search ranking crosses top-level groups; clicking exact matches keeps existing actions.
+  const programs = new TFolder("02 Programs", root);
+  const abc = new TFolder("02 Programs/ABC", programs);
+  const pathOnly = new TFolder("02 Programs/ABC/About", abc);
+  const exactNote = new TFile("02 Programs/ABC/ABC.md", abc);
+  const looseNote = new TFile("00 Inbox/Meeting ABC Planning.md", inbox, 9999);
+  root.children.push(programs);
+  programs.children.push(abc);
+  abc.children.push(pathOnly, exactNote);
+  inbox.children.push(looseNote);
+  for (const entry of [programs, abc, pathOnly, exactNote, looseNote]) byPath[entry.path] = entry;
+  lastModal.close();
+  command.callback();
+  const searchModal = lastModal;
+  const search = searchModal.contentEl.find("fjg-note-toolbar-modal__search");
+  search.value = "  aBc  ";
+  search.handlers.input({});
+  flushFrames();
+  const paths = () => searchModal.contentEl.findAll("fjg-note-toolbar-modal__row-path").map(el => el.textContent);
+  assert.deepEqual(paths(), [abc.path, exactNote.path, looseNote.path, pathOnly.path]);
+  assert.equal(searchModal.contentEl.find("fjg-note-toolbar-modal__search"), search);
+  plugin.settings.showFoldersInPopups = false;
+  search.handlers.input({});
+  flushFrames();
+  assert.deepEqual(paths(), [exactNote.path, looseNote.path]);
+  plugin.settings.showFoldersInPopups = true;
+  search.value = "absent";
+  search.handlers.input({});
+  flushFrames();
+  assert.equal(searchModal.contentEl.find("fjg-note-toolbar-modal__empty").textContent, "No matching notes or folders.");
+  search.value = "";
+  search.handlers.input({});
+  flushFrames();
+  assert.deepEqual(searchModal.contentEl.findAll("fjg-note-toolbar-modal__folder-toggle-title").map(el => el.textContent), ["00 Inbox", "02 Programs"]);
+
+  // Clipboard failure leaves the modal usable and shows a useful notice.
+  clipboardFailure = true;
+  await plugin.copyVaultFolderPath(nested);
+  assert.equal(notices.at(-1), "Could not copy folder path.");
+  assert.equal(lastModal.folder, root);
+  console.log("PASS: ranked search, preserved input and browse mode, command, modifiers, uploads and collision protection");
+}
+
+main().catch(error => { console.error(error); process.exitCode = 1; });

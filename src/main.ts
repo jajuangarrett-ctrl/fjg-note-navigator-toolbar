@@ -14,6 +14,7 @@ import {
 	normalizePath,
 	setIcon,
 } from "obsidian";
+import { rankNavigatorResults } from "./navigator-relevance";
 
 type ToolbarButtonId =
 	| "folderNavigator"
@@ -198,7 +199,13 @@ export default class FjgNoteToolbarPlugin extends Plugin {
 		this.addCommand({
 			id: "open-folder-navigator",
 			name: "Open folder navigator",
+			hotkeys: [{ modifiers: ["Mod", "Shift"], key: "J" }],
 			callback: () => this.openFolderNavigator(),
+		});
+		this.addCommand({
+			id: "add-files-to-current-folder",
+			name: "Add files to current folder",
+			callback: () => this.chooseFileForFolder(this.getActiveFolder() ?? this.app.vault.getRoot()),
 		});
 		this.addCommand({
 			id: "open-recent-notes",
@@ -414,6 +421,50 @@ export default class FjgNoteToolbarPlugin extends Plugin {
 			);
 		});
 		menu.showAtMouseEvent(event);
+	}
+
+	chooseFileForFolder(folder: TFolder): void {
+		new FJGUploadModal(this.app, this, folder).open();
+	}
+
+	async importFileIntoFolder(folder: TFolder, file: File): Promise<string | null> {
+		try {
+			const isRoot = folder.path === "/" || folder.path === "";
+			if ((isRoot ? this.app.vault.getRoot() : this.getFolder(folder.path)) !== folder) {
+				throw new Error("The destination folder no longer exists. Reopen the navigator.");
+			}
+			const name = file.name.split("/").join("_").split(String.fromCharCode(92)).join("_");
+			if (!name || name === "." || name === "..") throw new Error("The selected file has no usable name.");
+			const dot = name.lastIndexOf(".");
+			const stem = dot > 0 ? name.slice(0, dot) : name;
+			const ext = dot > 0 ? name.slice(dot) : "";
+			const prefix = isRoot ? "" : folder.path + "/";
+			const bytes = await file.arrayBuffer();
+			for (let n = 1; n <= 1000; n++) {
+				const path = prefix + (n === 1 ? name : `${stem} ${n}${ext}`);
+				if (this.app.vault.getAbstractFileByPath(path)) continue;
+				try {
+					await this.app.vault.createBinary(path, bytes);
+					new Notice(`Added ${path}.`);
+					return path;
+				} catch (error) {
+					if (!this.app.vault.getAbstractFileByPath(path)) throw error;
+				}
+			}
+			throw new Error("Too many files with the same name.");
+		} catch (error) {
+			new Notice(`Could not attach file: ${error instanceof Error ? error.message : String(error)}`);
+			return null;
+		}
+	}
+
+	async copyVaultFolderPath(folder: TFolder): Promise<void> {
+		try {
+			await navigator.clipboard.writeText(folder.path === "/" ? "" : folder.path);
+			new Notice("Copied vault folder path.");
+		} catch {
+			new Notice("Could not copy folder path.");
+		}
 	}
 
 	async copyCurrentLocation(kind: CopyAction): Promise<void> {
@@ -882,281 +933,498 @@ export default class FjgNoteToolbarPlugin extends Plugin {
 	}
 }
 
+interface NavigatorSnapshot {
+    folder: TFolder;
+    notes: TFile[];
+    folders: TFolder[];
+    searchFolders: TFolder[];
+    recursiveNotes: TFile[];
+}
+
+interface NavigatorResult {
+    path: string;
+    title: string;
+    isFolder: boolean;
+    entry: TFile | TFolder;
+}
+
 class FolderNavigatorModal extends Modal {
-	private query = "";
-	private readonly folderHistory: TFolder[] = [];
-	private readonly expandedRootFolderPaths = new Set<string>();
-	private readonly collapsedRootFolderPaths = new Set<string>();
+    private query = '';
+    private readonly folderHistory: TFolder[] = [];
+    private readonly expandedRootFolderPaths = new Set<string>();
+    private readonly cache = new Map<string, NavigatorSnapshot>();
+    private readonly unsubscribe: (() => void)[] = [];
+    private renderTimer: number | null = null;
+    private rowFrame: number | null = null;
+    private rowTasks: { el: HTMLElement; entries: NavigatorResult[]; offset: number }[] = [];
+    private closed = false;
+    private linkedNotes: TFile[] | null = null;
+    private cacheSettings?: string;
+    private header!: HTMLElement;
+    private searchInput!: HTMLInputElement;
+    private parentButton!: HTMLButtonElement;
+    private results!: HTMLElement;
 
-	constructor(
-		app: App,
-		private readonly plugin: FjgNoteToolbarPlugin,
-		private folder: TFolder,
-		private readonly sourceFile: TFile | null = plugin.getActiveMarkdownFile(),
-	) {
-		super(app);
-	}
+    constructor(app: App, private readonly plugin: FjgNoteToolbarPlugin, private folder: TFolder,
+        private readonly sourceFile = plugin.getActiveMarkdownFile()) {
+        super(app);
+    }
 
-	onOpen(): void {
-		this.render();
-	}
+    private get frameWindow(): Window {
+        return this.contentEl.ownerDocument?.defaultView ?? window;
+    }
 
-	private render(): void {
-		const { contentEl } = this;
-		contentEl.empty();
-		contentEl.addClass("fjg-note-toolbar-modal");
+    onOpen() {
+        const invalidate = () => {
+            this.cache.clear();
+            this.linkedNotes = null;
+            this.scheduleRender();
+        };
+        const { vault, metadataCache, workspace } = this.app;
+        const refs = [
+            [vault, vault.on('create', invalidate)], [vault, vault.on('delete', invalidate)],
+            [vault, vault.on('rename', invalidate)], [vault, vault.on('modify', invalidate)],
+            [metadataCache, metadataCache.on('resolved', invalidate)], [metadataCache, metadataCache.on('changed', invalidate)],
+            [workspace, workspace.on('file-open', invalidate)],
+        ] as const;
+        for (const [emitter, ref] of refs) this.unsubscribe.push(() => emitter.offref(ref));
+        this.mount();
+        this.render();
+        // Focus only when opening/navigating, never on each input update.
+        this.focusSearch();
+    }
 
-		const header = contentEl.createDiv({ cls: "fjg-note-toolbar-modal__header" });
-		this.renderBackButton(header);
-		header.createEl("h2", { text: "Folder navigator" });
-		header.createEl("p", { text: this.plugin.displayPath(this.folder) });
+    onClose() {
+        this.closed = true;
+        if (this.renderTimer !== null) this.frameWindow.clearTimeout(this.renderTimer);
+        this.cancelRows();
+        for (const off of this.unsubscribe.splice(0)) off();
+        this.cache.clear();
+    }
 
-		const controls = contentEl.createDiv({ cls: "fjg-note-toolbar-modal__controls" });
-		const search = controls.createEl("input", {
-			cls: "fjg-note-toolbar-modal__search",
-			attr: {
-				type: "search",
-				placeholder: "Search notes and folders...",
-				value: this.query,
-			},
-		});
-		search.addEventListener("input", () => {
-			this.query = search.value;
-			this.render();
-		});
-		focusSearchAtEnd(search);
+    mount() {
+        const el = this.contentEl;
+        el.empty();
+        el.addClass('fjg-note-toolbar-modal');
+        this.header = el.createDiv({ cls: 'fjg-note-toolbar-modal__header' });
+        const controls = el.createDiv({ cls: 'fjg-note-toolbar-modal__controls' });
+        this.searchInput = controls.createEl('input', {
+            cls: 'fjg-note-toolbar-modal__search',
+            attr: { type: 'search', placeholder: 'Search notes and folders...', value: this.query }
+        });
+        this.searchInput.addEventListener('input', event => {
+            this.query = this.searchInput.value;
+            if (!(event as InputEvent).isComposing) this.scheduleRender();
+        });
+        this.searchInput.addEventListener('compositionend', () => {
+            this.query = this.searchInput.value;
+            this.scheduleRender();
+        });
+        this.parentButton = controls.createEl('button', {
+            cls: 'fjg-note-toolbar-modal__utility', text: 'Parent folder', attr: { type: 'button' }
+        });
+        this.parentButton.addEventListener('click', () => {
+            if (this.folder.parent) this.navigateToFolder(this.folder.parent);
+        });
+        this.results = el.createDiv();
+        // Preserve the original section flex layout without replacing controls.
+        this.results.style.display = 'contents';
+    }
 
-		if (this.folder.parent) {
-			const parentButton = controls.createEl("button", {
-				cls: "fjg-note-toolbar-modal__utility",
-				text: "Parent folder",
-				attr: { type: "button" },
-			});
-			parentButton.addEventListener("click", () => {
-				if (!this.folder.parent) return;
-				this.navigateToFolder(this.folder.parent);
-			});
-		}
+    focusSearch() {
+        if (this.closed) return;
+        this.searchInput.focus();
+        // Search inputs do not support setSelectionRange in every browser.
+        try { this.searchInput.setSelectionRange(this.query.length, this.query.length); } catch {}
+    }
 
-		const entries = this.plugin.collectFolderEntries(this.folder);
-		const query = this.query.trim().toLowerCase();
-		const folders = query
-			? this.plugin.searchFolders(this.folder, query)
-			: entries.folders;
-		const notes = entries.notes.filter((file) => matchesQuery(file.path, query));
-		const notePaths = new Set(notes.map((file) => file.path));
-		const linkedNotes = this.plugin
-			.collectLinkedNotes(this.sourceFile)
-			.filter((file) => !notePaths.has(file.path))
-			.filter((file) => matchesQuery(file.path, query));
-		const isRootNavigator = this.isRootFolder();
-		const renderedRootSections = isRootNavigator && this.renderRootFolderSections(contentEl, query);
+    scheduleRender() {
+        if (this.closed) return;
+        this.cancelRows();
+        if (this.renderTimer !== null) return;
+        this.renderTimer = this.frameWindow.setTimeout(() => {
+            this.renderTimer = null;
+            this.render();
+        }, 16);
+    }
 
-		if (!renderedRootSections && this.plugin.settings.showFoldersInPopups) this.renderFolderSection(contentEl, folders);
-		if (this.plugin.settings.showNotesInPopups) {
-			if (!renderedRootSections) this.renderNoteSection(contentEl, "Notes", notes);
-			this.renderNoteSection(contentEl, "Linked notes", linkedNotes);
-		}
-		if (
-			(!renderedRootSections && (!this.plugin.settings.showFoldersInPopups || folders.length === 0)) &&
-			(!this.plugin.settings.showNotesInPopups || ((!renderedRootSections && notes.length === 0) && linkedNotes.length === 0))
-		) {
-			contentEl.createDiv({ cls: "fjg-note-toolbar-modal__empty", text: "No matching notes or folders." });
-		}
-	}
+    ensureCacheSettings() {
+        const key = JSON.stringify([
+            this.plugin.settings.includeSubfolderContents,
+            this.plugin.settings.sortOrder,
+            this.plugin.settings.recentNotes
+        ]);
+        if (key !== this.cacheSettings) {
+            this.cacheSettings = key;
+            this.cache.clear();
+            this.linkedNotes = null;
+        }
+    }
 
-	private isRootFolder(): boolean {
-		return this.folder.path === "/" || this.folder.path === "";
-	}
+    getSnapshot(folder: TFolder): NavigatorSnapshot {
+        const cached = this.cache.get(folder.path);
+        if (cached?.folder === folder) return cached;
+        const notes: TFile[] = [], folders: TFolder[] = [], searchFolders: TFolder[] = [], recursiveNotes: TFile[] = [];
+        const include = this.plugin.settings.includeSubfolderContents;
+        // One walk maintains the original distinct browsing/search exclusions.
+        const walk = (parent: TFolder, depth: number, visible: boolean) => {
+            for (const entry of parent.children) {
+                if (entry instanceof TFile && entry.extension === 'md') {
+                    if (depth === 0 || include) notes.push(entry);
+                    if (visible) recursiveNotes.push(entry);
+                } else if (entry instanceof TFolder) {
+                    if (depth === 0 || include) folders.push(entry);
+                    const searchable = visible && !this.plugin.isIgnoredNavigatorFolder(entry);
+                    if (searchable) searchFolders.push(entry);
+                    walk(entry, depth + 1, searchable);
+                }
+            }
+        };
+        walk(folder, 0, true);
+        let sortedNotes: TFile[] | undefined, sortedFolders: TFolder[] | undefined, sortedRecursiveNotes: TFile[] | undefined;
+        const plugin = this.plugin;
+        const snapshot = {
+            folder,
+            get notes() { return sortedNotes ||= plugin.sortFilesByRecentView(notes); },
+            get folders() { return sortedFolders ||= plugin.sortFolders(folders); },
+            searchFolders: this.plugin.sortFolders(dedupeFolders(searchFolders)),
+            get recursiveNotes() { return sortedRecursiveNotes ||= plugin.sortFilesByRecentView(recursiveNotes); }
+        };
+        this.cache.set(folder.path, snapshot);
+        return snapshot;
+    }
 
-	private renderBackButton(header: HTMLElement): void {
-		if (!this.canNavigateBack()) return;
+    getLinkedNotes() {
+        if (!this.linkedNotes) this.linkedNotes = this.plugin.collectLinkedNotes(this.sourceFile);
+        return this.linkedNotes;
+    }
 
-		const button = header.createEl("button", {
-			cls: "fjg-note-toolbar-modal__back",
-			attr: { type: "button" },
-		});
-		setIcon(button.createSpan({ cls: "fjg-note-toolbar-modal__back-icon" }), "arrow-left");
-		button.createSpan({ cls: "fjg-note-toolbar-modal__back-label", text: "Back" });
-		button.addEventListener("click", () => this.navigateBack());
-	}
+    liveFolder(folder: TFolder) {
+        return (folder.path === '/' || folder.path === '' ? this.app.vault.getRoot() :
+            this.app.vault.getAbstractFileByPath(folder.path)) === folder;
+    }
 
-	private canNavigateBack(): boolean {
-		return this.folderHistory.length > 0 || Boolean(this.folder.parent);
-	}
+    isNoteInScope(file: TFile) {
+        if (this.plugin.settings.includeSubfolderContents) {
+            let parent: TFolder | null = file.parent;
+            while (parent) {
+                if (parent === this.folder) return true;
+                parent = parent.parent;
+            }
+            return false;
+        }
+        return file.parent === this.folder;
+    }
 
-	private navigateBack(): void {
-		const previousFolder = this.folderHistory.pop();
-		if (previousFolder) {
-			this.navigateToFolder(previousFolder, false);
-			return;
-		}
-		if (this.folder.parent) this.navigateToFolder(this.folder.parent, false);
-	}
+    render() {
+        if (this.closed) return;
+        if (!this.searchInput) this.mount();
+        if (this.renderTimer !== null) this.frameWindow.clearTimeout(this.renderTimer);
+        this.renderTimer = null;
+        this.cancelRows();
+        this.ensureCacheSettings();
+        this.header.empty();
+        this.renderBackButton(this.header);
+        this.header.createEl('h2', { text: 'Folder navigator' });
+        this.header.createEl('p', { text: this.plugin.displayPath(this.folder) });
+        this.parentButton.hidden = !this.folder.parent;
+        this.results.empty();
+        if (!this.liveFolder(this.folder)) {
+            this.cache.clear();
+            this.results.createDiv({ cls: 'fjg-note-toolbar-modal__empty', text: 'This folder no longer exists. Use Back to choose another folder.' });
+            return;
+        }
+        if (this.query.trim()) {
+            this.renderSearchResults();
+        } else {
+            const rootSections = this.isRootFolder() && this.renderRootFolderSections(this.results);
+            let notes: TFile[] = [], folders: TFolder[] = [];
+            if (!rootSections) {
+                ({ notes, folders } = this.getSnapshot(this.folder));
+                if (this.plugin.settings.showFoldersInPopups) this.renderFolderSection(this.results, folders);
+                if (this.plugin.settings.showNotesInPopups) this.renderNoteSection(this.results, 'Notes', notes);
+            }
+            const linked = this.getLinkedNotes().filter(file => !this.isNoteInScope(file));
+            if (this.plugin.settings.showNotesInPopups) this.renderNoteSection(this.results, 'Linked notes', linked);
+            if (!rootSections && (!this.plugin.settings.showFoldersInPopups || !folders.length) &&
+                (!this.plugin.settings.showNotesInPopups || (!notes.length && !linked.length))) this.renderNoMatches();
+        }
+        this.flushRows();
+    }
 
-	private navigateToFolder(folder: TFolder, rememberCurrentFolder = true): void {
-		if (rememberCurrentFolder && folder.path !== this.folder.path) {
-			this.folderHistory.push(this.folder);
-		}
-		this.folder = folder;
-		this.query = "";
-		this.expandedRootFolderPaths.clear();
-		this.collapsedRootFolderPaths.clear();
-		this.render();
-	}
+    private renderNoMatches(): void {
+        this.results.createDiv({ cls: 'fjg-note-toolbar-modal__empty', text: 'No matching notes or folders.' });
+    }
 
-	private renderRootFolderSections(contentEl: HTMLElement, query: string): boolean {
-		const rootFolders = ROOT_NAVIGATOR_FOLDERS
-			.map((path) => this.plugin.getFolder(path))
-			.filter((folder): folder is TFolder => folder instanceof TFolder);
+    private getRootFolders(): TFolder[] {
+        return ROOT_NAVIGATOR_FOLDERS.map(path => this.plugin.getFolder(path))
+            .filter((folder): folder is TFolder => folder instanceof TFolder);
+    }
 
-		if (rootFolders.length === 0) return false;
+    private toResult(entry: TFile | TFolder): NavigatorResult {
+        const isFolder = entry instanceof TFolder;
+        return { path: entry.path, entry, isFolder, title: isFolder ? entry.name : entry.basename };
+    }
 
-		const section = contentEl.createDiv({
-			cls: "fjg-note-toolbar-modal__section fjg-note-toolbar-modal__section--root-folders",
-		});
-		section.createEl("h3", { text: "Folders" });
-		const list = section.createDiv({ cls: "fjg-note-toolbar-modal__folder-groups" });
-		let renderedCount = 0;
+    private renderSearchResults(): void {
+        const { showFoldersInPopups, showNotesInPopups } = this.plugin.settings;
+        const roots = this.isRootFolder() ? this.getRootFolders() : [];
+        const candidates: NavigatorResult[] = [];
+        if (roots.length) {
+            for (const root of roots) {
+                const snapshot = this.getSnapshot(root);
+                if (showFoldersInPopups) {
+                    candidates.push(this.toResult(root));
+                    for (const folder of snapshot.searchFolders) candidates.push(this.toResult(folder));
+                }
+                if (showNotesInPopups) {
+                    for (const note of snapshot.recursiveNotes) candidates.push(this.toResult(note));
+                }
+            }
+        } else {
+            const snapshot = this.getSnapshot(this.folder);
+            if (showFoldersInPopups) {
+                for (const folder of snapshot.searchFolders) candidates.push(this.toResult(folder));
+            }
+            if (showNotesInPopups) {
+                for (const note of snapshot.notes) candidates.push(this.toResult(note));
+            }
+        }
+        if (showNotesInPopups) {
+            for (const linked of this.getLinkedNotes()) {
+                if (!this.isNoteInScope(linked)) candidates.push(this.toResult(linked));
+            }
+        }
+        const matches = rankNavigatorResults(candidates, this.query);
+        if (!matches.length) return this.renderNoMatches();
+        const section = this.results.createDiv({ cls: 'fjg-note-toolbar-modal__section fjg-note-toolbar-modal__section--notes' });
+        section.createEl('h3', { text: 'Search results' });
+        this.queueRows(section.createDiv({ cls: 'fjg-note-toolbar-modal__list' }), matches);
+    }
 
-		rootFolders.forEach((folder) => {
-			const immediateFolders = this.plugin.sortFolders(
-				folder.children.filter(
-					(child): child is TFolder => child instanceof TFolder && !this.plugin.isIgnoredNavigatorFolder(child),
-				),
-			);
-			const notes = this.plugin
-				.collectRecentFolderNotes(folder)
-				.filter((file) => matchesQuery(`${file.basename} ${file.path}`, query));
-			const childFolders = query
-				? this.plugin.searchFolders(folder, query)
-				: immediateFolders;
-			const folderMatchesQuery = matchesQuery(folder.path, query);
-			if (query && !folderMatchesQuery && notes.length === 0 && childFolders.length === 0) return;
+    isRootFolder() { return this.folder.path === '/' || this.folder.path === ''; }
+    canNavigateBack() { return this.folderHistory.length > 0 || !!this.folder.parent; }
+    renderBackButton(el: HTMLElement) {
+        if (!this.canNavigateBack()) return;
+        const button = el.createEl('button', { cls: 'fjg-note-toolbar-modal__back', attr: { type: 'button' } });
+        setIcon(button.createSpan({ cls: 'fjg-note-toolbar-modal__back-icon' }), 'arrow-left');
+        button.createSpan({ cls: 'fjg-note-toolbar-modal__back-label', text: 'Back' });
+        button.addEventListener('click', () => this.navigateBack());
+    }
+    navigateBack() {
+        const previous = this.folderHistory.pop();
+        if (previous) this.navigateToFolder(previous, false);
+        else if (this.folder.parent) this.navigateToFolder(this.folder.parent, false);
+    }
+    navigateToFolder(folder: TFolder, recordHistory = true) {
+        if (recordHistory && folder.path !== this.folder.path) this.folderHistory.push(this.folder);
+        this.folder = folder;
+        this.query = '';
+        this.searchInput.value = '';
+        this.expandedRootFolderPaths.clear();
+        this.render();
+        this.focusSearch();
+    }
 
-			renderedCount += 1;
-			const isExpanded = this.expandedRootFolderPaths.has(folder.path) ||
-				(query.length > 0 && !this.collapsedRootFolderPaths.has(folder.path));
-			const group = list.createDiv({
-				cls: `fjg-note-toolbar-modal__folder-group ${isExpanded ? "is-expanded" : ""}`,
-			});
-			const toggle = group.createEl("button", {
-				cls: "fjg-note-toolbar-modal__folder-toggle",
-				attr: {
-					type: "button",
-					"aria-expanded": String(isExpanded),
-				},
-			});
-			setIcon(toggle.createSpan({ cls: "fjg-note-toolbar-modal__folder-toggle-icon" }), isExpanded ? "chevron-down" : "chevron-right");
-			const label = toggle.createSpan({ cls: "fjg-note-toolbar-modal__folder-toggle-label" });
-			label.createSpan({ cls: "fjg-note-toolbar-modal__folder-toggle-title", text: folder.name });
-			label.createSpan({
-				cls: "fjg-note-toolbar-modal__folder-toggle-meta",
-				text: `${notes.length} notes${childFolders.length > 0 ? `, ${childFolders.length} folders` : ""}`,
-			});
-			toggle.addEventListener("click", () => {
-				if (isExpanded) {
-					this.expandedRootFolderPaths.delete(folder.path);
-					this.collapsedRootFolderPaths.add(folder.path);
-				} else {
-					this.expandedRootFolderPaths.add(folder.path);
-					this.collapsedRootFolderPaths.delete(folder.path);
-				}
-				this.render();
-			});
+    renderRootFolderSections(el: HTMLElement) {
+        const roots = this.getRootFolders();
+        if (!roots.length) return false;
+        const section = el.createDiv({ cls: 'fjg-note-toolbar-modal__section fjg-note-toolbar-modal__section--root-folders' });
+        section.createEl('h3', { text: 'Folders' });
+        const groups = section.createDiv({ cls: 'fjg-note-toolbar-modal__folder-groups' });
+        for (const folder of roots) {
+            const snapshot = this.getSnapshot(folder);
+            const notes = snapshot.recursiveNotes;
+            const folders = snapshot.searchFolders.filter(child => child.parent === folder);
+            const expanded = this.expandedRootFolderPaths.has(folder.path);
+            const group = groups.createDiv({ cls: `fjg-note-toolbar-modal__folder-group ${expanded ? 'is-expanded' : ''}` });
+            const toggle = group.createEl('button', { cls: 'fjg-note-toolbar-modal__folder-toggle', attr: { type: 'button', 'aria-expanded': String(expanded) } });
+            setIcon(toggle.createSpan({ cls: 'fjg-note-toolbar-modal__folder-toggle-icon' }), expanded ? 'chevron-down' : 'chevron-right');
+            const label = toggle.createSpan({ cls: 'fjg-note-toolbar-modal__folder-toggle-label' });
+            label.createSpan({ cls: 'fjg-note-toolbar-modal__folder-toggle-title', text: folder.name });
+            label.createSpan({ cls: 'fjg-note-toolbar-modal__folder-toggle-meta', text: `${notes.length} notes${folders.length ? `, ${folders.length} folders` : ''}` });
+            toggle.addEventListener('click', event => {
+                if (this.handleFolderModifier(event, folder)) return;
+                if (expanded) {
+                    this.expandedRootFolderPaths.delete(folder.path);
+                } else {
+                    this.expandedRootFolderPaths.add(folder.path);
+                }
+                this.render();
+                this.focusSearch();
+            });
+            if (!expanded) continue;
+            const content = group.createDiv({ cls: 'fjg-note-toolbar-modal__folder-group-content' });
+            if (this.plugin.settings.showFoldersInPopups) this.renderInlineFolderRows(content, folders);
+            if (this.plugin.settings.showNotesInPopups) this.renderInlineNoteRows(content, notes);
+            if ((!this.plugin.settings.showFoldersInPopups || !folders.length) && (!this.plugin.settings.showNotesInPopups || !notes.length)) {
+                content.createDiv({ cls: 'fjg-note-toolbar-modal__empty', text: 'No matching notes or folders.' });
+            }
+        }
+        return true;
+    }
 
-			if (!isExpanded) return;
-			const contents = group.createDiv({ cls: "fjg-note-toolbar-modal__folder-group-content" });
-			if (this.plugin.settings.showFoldersInPopups) this.renderInlineFolderRows(contents, childFolders);
-			if (this.plugin.settings.showNotesInPopups) this.renderInlineNoteRows(contents, notes);
-			if (
-				(!this.plugin.settings.showFoldersInPopups || childFolders.length === 0) &&
-				(!this.plugin.settings.showNotesInPopups || notes.length === 0)
-			) {
-				contents.createDiv({ cls: "fjg-note-toolbar-modal__empty", text: "No matching notes or folders." });
-			}
-		});
+    handleFolderModifier(event: MouseEvent, folder: TFolder) {
+        if (event.shiftKey && event.altKey) { this.plugin.chooseFileForFolder(folder); return true; }
+        if (event.shiftKey) { void this.plugin.copyVaultFolderPath(folder); return true; }
+        return false;
+    }
 
-		if (renderedCount === 0) {
-			section.createDiv({ cls: "fjg-note-toolbar-modal__empty", text: "No matching folders." });
-		}
-		return true;
-	}
+    queueRows(el: HTMLElement, entries: NavigatorResult[]) {
+        if (entries.length) this.rowTasks.push({ el, entries, offset: 0 });
+    }
+    cancelRows() {
+        if (this.rowFrame !== null) this.frameWindow.cancelAnimationFrame(this.rowFrame);
+        this.rowFrame = null;
+        this.rowTasks = [];
+    }
+    flushRows() {
+        if (this.closed) return;
+        const started = performance.now();
+        let count = 0;
+        while (this.rowTasks.length && count < 40 && (count === 0 || performance.now() - started < 4)) {
+            const task = this.rowTasks[0];
+            this.renderRow(task.el, task.entries[task.offset++]);
+            count++;
+            if (task.offset === task.entries.length) this.rowTasks.shift();
+        }
+        if (this.rowTasks.length) this.rowFrame = this.frameWindow.requestAnimationFrame(() => {
+            this.rowFrame = null;
+            this.flushRows();
+        });
+    }
+    renderRow(el: HTMLElement, result: NavigatorResult) {
+        const { entry, isFolder, title } = result;
+        const button = el.createEl('button', { cls: 'fjg-note-toolbar-modal__row', attr: { type: 'button' } });
+        setIcon(button.createSpan({ cls: 'fjg-note-toolbar-modal__row-icon' }), isFolder ? 'folder' : 'file-text');
+        const text = button.createSpan({ cls: 'fjg-note-toolbar-modal__row-text' });
+        text.createSpan({ cls: 'fjg-note-toolbar-modal__row-title', text: title || 'Vault root' });
+        text.createSpan({ cls: 'fjg-note-toolbar-modal__row-path', text: isFolder ? this.plugin.displayPath(entry) : entry.path });
+        button.addEventListener('click', event => {
+            if (entry instanceof TFolder) {
+                if (this.handleFolderModifier(event, entry)) return;
+                this.navigateToFolder(entry);
+            } else {
+                if (this.app.vault.getAbstractFileByPath(entry.path) !== entry) {
+                    new Notice('This note no longer exists.');
+                    this.cache.clear();
+                    this.linkedNotes = null;
+                    this.scheduleRender();
+                    return;
+                }
+                this.plugin.openFile(entry);
+                this.close();
+            }
+        });
+    }
+    renderInlineFolderRows(el: HTMLElement, entries: TFolder[]) { this.queueRows(el, entries.map(entry => this.toResult(entry))); }
+    renderInlineNoteRows(el: HTMLElement, entries: TFile[]) { this.queueRows(el, entries.map(entry => this.toResult(entry))); }
+    renderFolderSection(el: HTMLElement, entries: TFolder[]) {
+        const section = el.createDiv({ cls: `fjg-note-toolbar-modal__section fjg-note-toolbar-modal__section--folders${entries.length ? ' fjg-note-toolbar-modal__section--folders-populated' : ''}` });
+        section.createEl('h3', { text: 'Subfolders' });
+        if (!entries.length) section.createDiv({ cls: 'fjg-note-toolbar-modal__empty', text: 'No subfolders.' });
+        else this.renderInlineFolderRows(section.createDiv({ cls: 'fjg-note-toolbar-modal__list' }), entries);
+    }
+    renderNoteSection(el: HTMLElement, title: string, entries: TFile[]) {
+        if (!entries.length) return;
+        const section = el.createDiv({ cls: 'fjg-note-toolbar-modal__section fjg-note-toolbar-modal__section--notes' });
+        section.createEl('h3', { text: title });
+        this.renderInlineNoteRows(section.createDiv({ cls: 'fjg-note-toolbar-modal__list' }), entries);
+    }
+}
 
-	private renderInlineFolderRows(container: HTMLElement, folders: TFolder[]): void {
-		folders.forEach((folder) => {
-			const button = container.createEl("button", {
-				cls: "fjg-note-toolbar-modal__row",
-				attr: { type: "button" },
-			});
-			const icon = button.createSpan({ cls: "fjg-note-toolbar-modal__row-icon" });
-			setIcon(icon, "folder");
-			const text = button.createSpan({ cls: "fjg-note-toolbar-modal__row-text" });
-			text.createSpan({ cls: "fjg-note-toolbar-modal__row-title", text: folder.name || "Vault root" });
-			text.createSpan({ cls: "fjg-note-toolbar-modal__row-path", text: this.plugin.displayPath(folder) });
-			button.addEventListener("click", () => {
-				this.navigateToFolder(folder);
-			});
-		});
-	}
+class FJGUploadModal extends Modal {
+    private queue: File[] = [];
+    private busy = false;
+    private closed = false;
+    private status!: HTMLElement;
+    private cancel!: HTMLButtonElement;
 
-	private renderInlineNoteRows(container: HTMLElement, notes: TFile[]): void {
-		notes.forEach((file) => {
-			const button = container.createEl("button", {
-				cls: "fjg-note-toolbar-modal__row",
-				attr: { type: "button" },
-			});
-			const icon = button.createSpan({ cls: "fjg-note-toolbar-modal__row-icon" });
-			setIcon(icon, "file-text");
-			const text = button.createSpan({ cls: "fjg-note-toolbar-modal__row-text" });
-			text.createSpan({ cls: "fjg-note-toolbar-modal__row-title", text: file.basename });
-			text.createSpan({ cls: "fjg-note-toolbar-modal__row-path", text: file.path });
-			button.addEventListener("click", () => {
-				void this.plugin.openFile(file);
-				this.close();
-			});
-		});
-	}
+    constructor(app: App, private readonly plugin: FjgNoteToolbarPlugin, private readonly folder: TFolder) {
+        super(app);
+    }
 
-	private renderFolderSection(contentEl: HTMLElement, folders: TFolder[]): void {
-		const sectionClass = folders.length > 0
-			? "fjg-note-toolbar-modal__section fjg-note-toolbar-modal__section--folders fjg-note-toolbar-modal__section--folders-populated"
-			: "fjg-note-toolbar-modal__section fjg-note-toolbar-modal__section--folders";
-		const section = contentEl.createDiv({
-			cls: sectionClass,
-		});
-		section.createEl("h3", { text: "Subfolders" });
-		if (folders.length === 0) {
-			section.createDiv({ cls: "fjg-note-toolbar-modal__empty", text: "No subfolders." });
-			return;
-		}
-		const list = section.createDiv({ cls: "fjg-note-toolbar-modal__list" });
-		this.renderInlineFolderRows(list, folders);
-	}
+    onOpen(): void {
+        const el = this.contentEl;
+        el.empty();
+        el.addClass("fjg-note-toolbar-upload");
+        el.createEl("h2", { text: `Add files to ${this.folder.name || "Vault root"}` });
+        el.createEl("p", { text: "Destination in vault:" });
+        el.createEl("code", {
+            text: this.folder.path === "/" || !this.folder.path ? "/ (Vault root)" : this.folder.path,
+            cls: "fjg-note-toolbar-upload__destination",
+        });
+        const zone = el.createDiv({ cls: "fjg-note-toolbar-upload__drop", text: "Drag and drop files here" });
+        zone.setAttribute("role", "region");
+        zone.setAttribute("aria-label", "File drop area");
+        zone.addEventListener("dragover", event => {
+            event.preventDefault();
+            if (event.dataTransfer) event.dataTransfer.dropEffect = "copy";
+            zone.addClass("is-dragging");
+        });
+        zone.addEventListener("dragleave", () => zone.removeClass("is-dragging"));
+        zone.addEventListener("drop", event => {
+            event.preventDefault();
+            event.stopPropagation();
+            zone.removeClass("is-dragging");
+            const files = Array.from(event.dataTransfer?.files ?? []);
+            if (files.length) this.enqueue(files);
+            else this.status.textContent = "Drop files from your computer.";
+        });
+        const actions = el.createDiv({ cls: "fjg-note-toolbar-upload__actions" });
+        const choose = actions.createEl("button", { text: "Choose File", cls: "mod-cta", attr: { type: "button" } });
+        choose.addEventListener("click", () => {
+            try {
+                const input = el.ownerDocument.createElement("input");
+                input.type = "file";
+                input.multiple = true;
+                input.addEventListener("change", () => {
+                    if (input.files?.length) this.enqueue(Array.from(input.files));
+                });
+                input.click();
+            } catch {
+                this.status.textContent = "Could not open file picker.";
+                new Notice("Could not open file picker.");
+            }
+        });
+        this.cancel = actions.createEl("button", { text: "Cancel", attr: { type: "button" } });
+        this.cancel.addEventListener("click", () => this.close());
+        this.status = el.createEl("p", {
+            cls: "fjg-note-toolbar-upload__status",
+            text: "Files are copied immediately when chosen or dropped. Originals stay in place; existing files are never overwritten.",
+            attr: { "aria-live": "polite" },
+        });
+    }
 
-	private renderNoteSection(contentEl: HTMLElement, title: string, notes: TFile[]): void {
-		if (notes.length === 0) return;
-		const section = contentEl.createDiv({
-			cls: "fjg-note-toolbar-modal__section fjg-note-toolbar-modal__section--notes",
-		});
-		section.createEl("h3", { text: title });
-		const list = section.createDiv({ cls: "fjg-note-toolbar-modal__list" });
-		notes.forEach((file) => {
-			const button = list.createEl("button", {
-				cls: "fjg-note-toolbar-modal__row",
-				attr: { type: "button" },
-			});
-			const icon = button.createSpan({ cls: "fjg-note-toolbar-modal__row-icon" });
-			setIcon(icon, "file-text");
-			const text = button.createSpan({ cls: "fjg-note-toolbar-modal__row-text" });
-			text.createSpan({ cls: "fjg-note-toolbar-modal__row-title", text: file.basename });
-			text.createSpan({ cls: "fjg-note-toolbar-modal__row-path", text: file.path });
-			button.addEventListener("click", () => {
-				void this.plugin.openFile(file);
-				this.close();
-			});
-		});
-	}
+    private enqueue(files: File[]): void {
+        if (this.closed) return;
+        this.queue.push(...files);
+        if (!this.busy) void this.drain();
+    }
+
+    private async drain(): Promise<void> {
+        this.busy = true;
+        let added = 0, failed = 0;
+        while (this.queue.length && !this.closed) {
+            const file = this.queue.shift()!;
+            this.status.textContent = `Adding ${file.name}…`;
+            const path = await this.plugin.importFileIntoFolder(this.folder, file);
+            if (path) added++;
+            else failed++;
+            if (!this.closed) this.status.textContent = path ? `Added ${path}` : `Could not add ${file.name}. See notice for details.`;
+        }
+        this.busy = false;
+        if (!this.closed) {
+            this.cancel.textContent = "Done";
+            if (added + failed > 1) this.status.textContent = `Added ${added} files to ${this.folder.path || "/"}${failed ? `; ${failed} failed` : ""}.`;
+        }
+    }
+
+    onClose(): void {
+        this.closed = true;
+        this.queue = [];
+        this.contentEl.empty();
+    }
 }
 
 class RecentNotesModal extends Modal {

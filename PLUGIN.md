@@ -28,7 +28,11 @@ Plugin id: `fjg-note-navigator-toolbar`
 
 Plugin name: `FJG Note Navigator Toolbar`
 
-Version: `0.1.29`
+Version: `0.1.34`
+
+Folder Navigator search now shows one relevance-ranked list across folders and Markdown notes. Exact names come first, then close title matches and acronyms, then matches only in the path. Clear search to return to the usual grouped browsing view. Search stays on-device and keeps the existing folder scope, note visibility preferences, and modifier shortcuts.
+
+The source includes the previously local-only folder clipboard, file upload, and responsive search improvements so this update does not revert them.
 
 Build command:
 
