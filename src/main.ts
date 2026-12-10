@@ -1039,7 +1039,7 @@ class FolderNavigatorModal extends Modal {
     mount() {
         const el = this.contentEl;
         el.empty();
-        el.addClass('fjg-note-toolbar-modal');
+        el.addClass('fjg-note-toolbar-modal', 'fjg-note-toolbar-modal--navigator');
         this.header = el.createDiv({ cls: 'fjg-note-toolbar-modal__header' });
         const controls = el.createDiv({ cls: 'fjg-note-toolbar-modal__controls' });
         this.searchInput = controls.createEl('input', {
@@ -1159,8 +1159,10 @@ class FolderNavigatorModal extends Modal {
         this.ensureCacheSettings();
         this.header.empty();
         this.renderBackButton(this.header);
-        this.header.createEl('h2', { text: 'Folder navigator' });
-        this.header.createEl('p', { text: this.plugin.displayPath(this.folder) });
+        const heading = this.header.createDiv({ cls: 'fjg-note-toolbar-modal__navigator-heading' });
+        heading.createEl('h2', { text: 'Folder navigator' });
+        const path = this.plugin.displayPath(this.folder);
+        heading.createEl('p', { text: path, attr: { title: path } });
         this.parentButton.hidden = !this.folder.parent;
         this.results.empty();
         if (!this.liveFolder(this.folder)) {

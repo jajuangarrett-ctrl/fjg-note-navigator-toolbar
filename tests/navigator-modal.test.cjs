@@ -19,6 +19,7 @@ class FakeElement {
     this.handlers = {};
     this.style = {};
     this.value = options.attr?.value ?? "";
+    this.attributes = options.attr ?? {};
     this.ownerDocument = global.document;
   }
   focus() {}
@@ -190,6 +191,17 @@ async function main() {
   let firstModal = lastModal;
   let toggle = firstModal.contentEl.find("fjg-note-toolbar-modal__folder-toggle");
   assert(toggle);
+
+  // On drill-down the Back button and heading share a header, with the full path in a tooltip.
+  firstModal.navigateToFolder(nested);
+  const header = firstModal.contentEl.find("fjg-note-toolbar-modal__header");
+  assert.equal(header.children[0].cls, "fjg-note-toolbar-modal__back");
+  assert.equal(header.children[1].cls, "fjg-note-toolbar-modal__navigator-heading");
+  assert.equal(header.children[1].children[0].textContent, "Folder navigator");
+  assert.equal(header.children[1].children[1].attributes.title, "00 Inbox/Projects");
+  header.children[0].click();
+  assert.equal(firstModal.folder, root);
+  toggle = firstModal.contentEl.find("fjg-note-toolbar-modal__folder-toggle");
 
   // Shift-click on a root folder copies its vault-relative path without expanding it.
   toggle.click(true);

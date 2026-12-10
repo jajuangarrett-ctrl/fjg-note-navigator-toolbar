@@ -105,3 +105,8 @@ If the custom plugin seems to disappear in Obsidian, first check that this insta
 
 - **Shift–Option–click** a file or folder result on Mac to reveal it in the left Obsidian Files sidebar without opening the note. The equivalent on other desktops is Shift–Alt–click.
 - **Shift–click** on a folder still copies its vault path. **Command–Shift–Option–click** on a folder opens the existing attach-file picker, also available via the attach-file command.
+
+### Compact Folder Navigator (0.1.36)
+
+- Back shares a header row with the navigator title and folder path. On a narrow pane, the path can drop under the title beside Back.
+- Shorter folder and note cards show more results while preserving legible text and touch targets.
