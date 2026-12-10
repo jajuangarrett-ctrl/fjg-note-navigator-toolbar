@@ -7,6 +7,8 @@ let clipboardFailure = false;
 let lastModal;
 const pickers = [];
 const createdFiles = [];
+const revealed = [], revealedLeaves = [], requests = [];
+let explorerEnabled = true;
 let createFailure = false;
 
 class FakeElement {
@@ -47,9 +49,9 @@ class FakeElement {
       ...this.children.flatMap(child => child.findAll(cls))
     ];
   }
-  click(shiftKey = false, altKey = false) {
+  click(shiftKey = false, altKey = false, metaKey = false) {
     assert(this.handlers.click, `missing click handler on ${this.cls}`);
-    this.handlers.click({ shiftKey, altKey });
+    this.handlers.click({ shiftKey, altKey, metaKey, preventDefault(){}, stopPropagation(){} });
   }
 }
 
@@ -143,7 +145,15 @@ const nested = new TFolder("00 Inbox/Projects", inbox);
 root.children.push(inbox);
 inbox.children.push(nested);
 const byPath = { "00 Inbox": inbox, "00 Inbox/Projects": nested };
+const explorerLeaf = { async setViewState(state) { requests.push(state); } };
+let explorerLeaves = [explorerLeaf];
 const app = {
+  internalPlugins: {
+    getEnabledPluginById(id) {
+      assert.equal(id, "file-explorer");
+      return explorerEnabled ? { revealInFolder(entry) { revealed.push(entry); } } : undefined;
+    }
+  },
   vault: {
     getRoot: () => root,
     getName: () => "FJG Vault",
@@ -159,6 +169,9 @@ const app = {
   metadataCache: { on() {}, offref() {}, resolvedLinks: {} },
   workspace: {
     getActiveFile: () => null,
+    getLeavesOfType(type) { assert.equal(type, "file-explorer"); return explorerLeaves; },
+    getLeftLeaf(split) { assert.equal(split,true); return explorerLeaf; },
+    async revealLeaf(leaf) { revealedLeaves.push(leaf); },
     on() {}, offref() {},
     onLayoutReady() {}
   }
@@ -174,8 +187,8 @@ async function main() {
   // The shortcut command opens from the vault root with no active note.
   command.callback();
   assert.equal(lastModal.folder, root);
-  const firstModal = lastModal;
-  const toggle = firstModal.contentEl.find("fjg-note-toolbar-modal__folder-toggle");
+  let firstModal = lastModal;
+  let toggle = firstModal.contentEl.find("fjg-note-toolbar-modal__folder-toggle");
   assert(toggle);
 
   // Shift-click on a root folder copies its vault-relative path without expanding it.
@@ -187,6 +200,14 @@ async function main() {
   // Shift-Option takes precedence over Shift-only even for top-level groups.
   const copiedBeforeImport = copied.length;
   toggle.click(true, true);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(revealed,[inbox]);
+  assert.deepEqual(revealedLeaves,[explorerLeaf]);
+  assert(firstModal.closed);
+  command.callback();
+  firstModal=lastModal;
+  toggle=firstModal.contentEl.find("fjg-note-toolbar-modal__folder-toggle");
+  toggle.click(true, true, true);
   assert.equal(pickers.length, 0);
   const uploadTop=lastModal;
   assert.equal(uploadTop.folder,inbox);
@@ -217,7 +238,7 @@ async function main() {
     name: "agenda.pdf",
     async arrayBuffer() { return localBytes.buffer; }
   };
-  rows[0].click(true, true);
+  rows[0].click(true, true, true);
   const uploadNested=lastModal;
   assert.equal(uploadNested.folder,nested);
   assert.equal(uploadNested.contentEl.find("fjg-note-toolbar-upload__destination").textContent,"00 Inbox/Projects");
@@ -316,22 +337,53 @@ async function main() {
   search.value = "  aBc  ";
   search.handlers.input({});
   flushFrames();
-  const paths = () => searchModal.contentEl.findAll("fjg-note-toolbar-modal__row-path").map(el => el.textContent);
+  const paths = () => lastModal.contentEl.findAll("fjg-note-toolbar-modal__row-path").map(el => el.textContent);
   assert.deepEqual(paths(), [abc.path, exactNote.path, looseNote.path, pathOnly.path]);
   assert.equal(searchModal.contentEl.find("fjg-note-toolbar-modal__search"), search);
+  const searchRows=searchModal.contentEl.findAll("fjg-note-toolbar-modal__row");
+  explorerEnabled=false;
+  searchRows[1].click(true,true);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(notices.at(-1),"Enable Obsidian’s Files core plugin to use Show in Files.");
+  assert(!searchModal.closed);
+  explorerEnabled=true;
+  explorerLeaves=[];
+  searchRows[1].click(true,true);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(revealed.at(-1),exactNote);
+  assert.equal(revealedLeaves.at(-1),explorerLeaf);
+  assert.deepEqual(requests,[{type:"file-explorer",active:false}]);
+  assert(searchModal.closed);
+  command.callback();
+  const reopened = lastModal;
+  const reopenedSearch = reopened.contentEl.find("fjg-note-toolbar-modal__search");
+  reopenedSearch.value="ABC";
+  reopenedSearch.handlers.input({});
+  flushFrames();
+  reopened.contentEl.findAll("fjg-note-toolbar-modal__row")[0].click(true,true);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(revealed.at(-1),abc);
+  assert(reopened.closed);
+  command.callback();
+  const following = lastModal;
+  const field = following.contentEl.find("fjg-note-toolbar-modal__search");
+  field.value = "ABC";
+  field.handlers.input({});
+  flushFrames();
+
   plugin.settings.showFoldersInPopups = false;
-  search.handlers.input({});
+  field.handlers.input({});
   flushFrames();
   assert.deepEqual(paths(), [exactNote.path, looseNote.path]);
   plugin.settings.showFoldersInPopups = true;
-  search.value = "absent";
-  search.handlers.input({});
+  field.value = "absent";
+  field.handlers.input({});
   flushFrames();
-  assert.equal(searchModal.contentEl.find("fjg-note-toolbar-modal__empty").textContent, "No matching notes or folders.");
-  search.value = "";
-  search.handlers.input({});
+  assert.equal(following.contentEl.find("fjg-note-toolbar-modal__empty").textContent, "No matching notes or folders.");
+  field.value = "";
+  field.handlers.input({});
   flushFrames();
-  assert.deepEqual(searchModal.contentEl.findAll("fjg-note-toolbar-modal__folder-toggle-title").map(el => el.textContent), ["00 Inbox", "02 Programs"]);
+  assert.deepEqual(following.contentEl.findAll("fjg-note-toolbar-modal__folder-toggle-title").map(el => el.textContent), ["00 Inbox", "02 Programs"]);
 
   // Clipboard failure leaves the modal usable and shows a useful notice.
   clipboardFailure = true;

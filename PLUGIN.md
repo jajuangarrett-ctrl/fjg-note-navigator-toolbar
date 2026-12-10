@@ -100,3 +100,8 @@ That is not the custom plugin install. This custom plugin uses a different id an
 `/Users/franklingarrett/FJG Vault/.obsidian/plugins/fjg-note-navigator-toolbar/`
 
 If the custom plugin seems to disappear in Obsidian, first check that this install folder exists and that `manifest.json` contains `"id": "fjg-note-navigator-toolbar"`.
+
+### Show a Folder Navigator result in Files
+
+- **Shift–Option–click** a file or folder result on Mac to reveal it in the left Obsidian Files sidebar without opening the note. The equivalent on other desktops is Shift–Alt–click.
+- **Shift–click** on a folder still copies its vault path. **Command–Shift–Option–click** on a folder opens the existing attach-file picker, also available via the attach-file command.

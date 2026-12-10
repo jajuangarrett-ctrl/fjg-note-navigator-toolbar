@@ -349,6 +349,40 @@ export default class FjgNoteToolbarPlugin extends Plugin {
 		void commandApp.commands.executeCommandById(REVEAL_FILE_COMMAND_ID);
 	}
 
+	/** Reveal this result in Obsidian's Files sidebar without activating its note. */
+	async revealNavigatorEntry(entry: TFile | TFolder): Promise<boolean> {
+		const present = () => this.app.vault.getAbstractFileByPath(entry.path) === entry;
+		if (!present()) {
+			new Notice("This file or folder no longer exists. Refresh the Folder Navigator and try again.");
+			return false;
+		}
+		try {
+			const internal = (this.app as App & { internalPlugins?: { getEnabledPluginById(id: string): unknown } }).internalPlugins;
+			const explorer = internal?.getEnabledPluginById("file-explorer") as {
+				revealInFolder?: (target: TFile | TFolder) => void | Promise<void>
+			} | undefined;
+			if (typeof explorer?.revealInFolder !== "function") {
+				new Notice("Enable Obsidian’s Files core plugin to use Show in Files.");
+				return false;
+			}
+			const workspace = this.app.workspace;
+			let leaf = workspace.getLeavesOfType("file-explorer")[0];
+			if (!leaf) {
+				const newLeaf = workspace.getLeftLeaf(true);
+				if (!newLeaf) throw new Error("No Files sidebar");
+				await newLeaf.setViewState({ type: "file-explorer", active: false });
+				leaf = newLeaf;
+			}
+			await workspace.revealLeaf(leaf);
+			if (!present()) throw new Error("Item moved");
+			await explorer.revealInFolder(entry);
+			return true;
+		} catch {
+			new Notice("Could not reveal this item in Obsidian’s Files sidebar.");
+			return false;
+		}
+	}
+
 	copyPageText(): void {
 		const commandApp = this.app as AppWithCommands;
 		if (!(COPY_PAGE_TEXT_COMMAND_ID in commandApp.commands.commands)) {
@@ -1243,8 +1277,9 @@ class FolderNavigatorModal extends Modal {
             const label = toggle.createSpan({ cls: 'fjg-note-toolbar-modal__folder-toggle-label' });
             label.createSpan({ cls: 'fjg-note-toolbar-modal__folder-toggle-title', text: folder.name });
             label.createSpan({ cls: 'fjg-note-toolbar-modal__folder-toggle-meta', text: `${notes.length} notes${folders.length ? `, ${folders.length} folders` : ''}` });
+            toggle.title = 'Shift–Option–click: Show in Files';
             toggle.addEventListener('click', event => {
-                if (this.handleFolderModifier(event, folder)) return;
+                if (this.handleResultModifier(event, folder)) return;
                 if (expanded) {
                     this.expandedRootFolderPaths.delete(folder.path);
                 } else {
@@ -1264,9 +1299,20 @@ class FolderNavigatorModal extends Modal {
         return true;
     }
 
-    handleFolderModifier(event: MouseEvent, folder: TFolder) {
-        if (event.shiftKey && event.altKey) { this.plugin.chooseFileForFolder(folder); return true; }
-        if (event.shiftKey) { void this.plugin.copyVaultFolderPath(folder); return true; }
+    handleResultModifier(event: MouseEvent, entry: TFile | TFolder) {
+        if (event.shiftKey && event.altKey) {
+            event.preventDefault();
+            event.stopPropagation();
+            if (entry instanceof TFolder && (event.metaKey || event.ctrlKey)) {
+                this.plugin.chooseFileForFolder(entry);
+            } else {
+                void this.plugin.revealNavigatorEntry(entry).then(revealed => {
+                    if (revealed && !this.closed) this.close();
+                });
+            }
+            return true;
+        }
+        if (entry instanceof TFolder && event.shiftKey) { void this.plugin.copyVaultFolderPath(entry); return true; }
         return false;
     }
 
@@ -1300,9 +1346,10 @@ class FolderNavigatorModal extends Modal {
         const text = button.createSpan({ cls: 'fjg-note-toolbar-modal__row-text' });
         text.createSpan({ cls: 'fjg-note-toolbar-modal__row-title', text: title || 'Vault root' });
         text.createSpan({ cls: 'fjg-note-toolbar-modal__row-path', text: isFolder ? this.plugin.displayPath(entry) : entry.path });
+        button.title = 'Shift–Option–click: Show in Files';
         button.addEventListener('click', event => {
+            if (this.handleResultModifier(event, entry)) return;
             if (entry instanceof TFolder) {
-                if (this.handleFolderModifier(event, entry)) return;
                 this.navigateToFolder(entry);
             } else {
                 if (this.app.vault.getAbstractFileByPath(entry.path) !== entry) {
