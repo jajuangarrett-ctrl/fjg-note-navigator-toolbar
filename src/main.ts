@@ -294,6 +294,14 @@ export default class FjgNoteToolbarPlugin extends Plugin {
 		new FolderNavigatorModal(this.app, this, folder).open();
 	}
 
+	/** Open the real Navigator at an exact, live folder and allow the caller to own file picks. */
+	openFolderNavigatorAtPath(folderPath: string, onOpenFile: (filePath: string) => void | Promise<void>): boolean {
+		const folder = folderPath === "/" || folderPath === "" ? this.app.vault.getRoot() : this.app.vault.getAbstractFileByPath(folderPath);
+		if (!(folder instanceof TFolder)) return false;
+		new FolderNavigatorModal(this.app, this, folder, null, { onOpenFile, suppressReveal: true }).open();
+		return true;
+	}
+
 	/** Open the real Navigator at the exact result's parent, not the active editor. */
 	openFolderNavigatorForFile(filePath: string, onOpenFile?: (filePath: string) => void | Promise<void>): boolean {
 		const file = this.app.vault.getAbstractFileByPath(filePath);
@@ -1011,7 +1019,7 @@ class FolderNavigatorModal extends Modal {
 
     constructor(app: App, private readonly plugin: FjgNoteToolbarPlugin, private folder: TFolder,
         private readonly sourceFile = plugin.getActiveMarkdownFile(),
-        private readonly fileResultMode?: { onOpenFile?: (filePath: string) => void | Promise<void> }) {
+        private readonly fileResultMode?: { onOpenFile?: (filePath: string) => void | Promise<void>; suppressReveal?: boolean }) {
         super(app);
     }
 
@@ -1362,9 +1370,9 @@ class FolderNavigatorModal extends Modal {
         const text = button.createSpan({ cls: 'fjg-note-toolbar-modal__row-text' });
         text.createSpan({ cls: 'fjg-note-toolbar-modal__row-title', text: title || 'Vault root' });
         text.createSpan({ cls: 'fjg-note-toolbar-modal__row-path', text: isFolder ? this.plugin.displayPath(entry) : entry.path });
-        button.title = 'Shift–Option–click: Show in Files';
+        if (!this.fileResultMode?.suppressReveal) button.title = 'Shift–Option–click: Show in Files';
         button.addEventListener('click', event => {
-            if (this.handleResultModifier(event, entry)) return;
+            if (!this.fileResultMode?.suppressReveal && this.handleResultModifier(event, entry)) return;
             if (entry instanceof TFolder) {
                 this.navigateToFolder(entry);
             } else {

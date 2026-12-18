@@ -110,3 +110,7 @@ If the custom plugin seems to disappear in Obsidian, first check that this insta
 
 - Back shares a header row with the navigator title and folder path. On a narrow pane, the path can drop under the title beside Back.
 - Shorter folder and note cards show more results while preserving legible text and touch targets.
+
+### 0.1.38
+
+Vault Center Quick Actions can open the Navigator at the exact dashboard folder and route picks back to its existing preview without invoking the Files sidebar. Ordinary Navigator commands are unchanged.

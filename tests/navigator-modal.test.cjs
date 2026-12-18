@@ -427,6 +427,17 @@ async function main() {
   assert(fromFile.closed);
   assert.equal(plugin.openFolderNavigatorForFile("00 Inbox/Teaching/Project.pdf", () => assert.fail()), false);
   assert.equal(lastModal, fromFile);
+  assert.equal(plugin.openFolderNavigatorAtPath("00 Inbox/Teaching", () => assert.fail()), false);
+  assert.equal(plugin.openFolderNavigatorAtPath(spaced.path, path => { opened.push(path); }), true);
+  const hosted = lastModal;
+  assert.equal(hosted.folder, spaced);
+  const hostedPdf = hosted.contentEl.findAll("fjg-note-toolbar-modal__row").find(row => row.find("fjg-note-toolbar-modal__row-path")?.textContent === pdf.path);
+  const revealCount = revealed.length;
+  hostedPdf.click(true,true);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(opened, [jpg.path,pdf.path]);
+  assert.equal(revealed.length, revealCount);
+  assert(hosted.closed);
   console.log("PASS: normal Navigator, modifiers, uploads and exact file-result folder navigation");
 }
 
