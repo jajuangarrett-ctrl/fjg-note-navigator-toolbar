@@ -402,7 +402,32 @@ async function main() {
   await plugin.copyVaultFolderPath(nested);
   assert.equal(notices.at(-1), "Could not copy folder path.");
   assert.equal(lastModal.folder, root);
-  console.log("PASS: ranked search, preserved input and browse mode, command, modifiers, uploads and collision protection");
+  following.close();
+  const spaced = new TFolder("00 Inbox/Teaching ", inbox);
+  spaced.isRoot = () => false;
+  const pdf = new TFile("00 Inbox/Teaching /Project.pdf", spaced);
+  pdf.name = "Project.pdf"; pdf.extension = "pdf"; pdf.basename = "Project";
+  const jpg = new TFile("00 Inbox/Teaching /Map.jpg", spaced);
+  jpg.name = "Map.jpg"; jpg.extension = "jpg"; jpg.basename = "Map";
+  inbox.children.push(spaced);
+  spaced.children.push(pdf, jpg);
+  byPath[spaced.path] = spaced; byPath[pdf.path] = pdf; byPath[jpg.path] = jpg;
+  const opened = [];
+  assert.equal(plugin.openFolderNavigatorForFile(pdf.path, path => { opened.push(path); }), true);
+  const fromFile = lastModal;
+  assert.equal(fromFile.folder, spaced);
+  assert.equal(fromFile.sourceFile, null);
+  assert.equal(fromFile.contentEl.find("fjg-note-toolbar-modal__navigator-heading").children[1].attributes.title, spaced.path);
+  const photoRow = fromFile.contentEl.findAll("fjg-note-toolbar-modal__row").find(row => row.find("fjg-note-toolbar-modal__row-path")?.textContent === jpg.path);
+  assert(photoRow);
+  assert.equal(photoRow.find("fjg-note-toolbar-modal__row-title").textContent, "Map.jpg");
+  photoRow.click();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(opened, [jpg.path]);
+  assert(fromFile.closed);
+  assert.equal(plugin.openFolderNavigatorForFile("00 Inbox/Teaching/Project.pdf", () => assert.fail()), false);
+  assert.equal(lastModal, fromFile);
+  console.log("PASS: normal Navigator, modifiers, uploads and exact file-result folder navigation");
 }
 
 main().catch(error => { console.error(error); process.exitCode = 1; });

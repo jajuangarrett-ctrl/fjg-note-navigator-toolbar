@@ -294,6 +294,16 @@ export default class FjgNoteToolbarPlugin extends Plugin {
 		new FolderNavigatorModal(this.app, this, folder).open();
 	}
 
+	/** Open the real Navigator at the exact result's parent, not the active editor. */
+	openFolderNavigatorForFile(filePath: string, onOpenFile?: (filePath: string) => void | Promise<void>): boolean {
+		const file = this.app.vault.getAbstractFileByPath(filePath);
+		if (!(file instanceof TFile) || !file.parent) return false;
+		const folder = file.parent;
+		if ((folder.isRoot() ? this.app.vault.getRoot() : this.app.vault.getAbstractFileByPath(folder.path)) !== folder) return false;
+		new FolderNavigatorModal(this.app, this, folder, null, { onOpenFile }).open();
+		return true;
+	}
+
 	openFolderShortcut(shortcut: Shortcut): void {
 		const normalized = this.normalizeShortcutPath(shortcut.path);
 		const folder = this.getFolder(normalized);
@@ -1000,7 +1010,8 @@ class FolderNavigatorModal extends Modal {
     private results!: HTMLElement;
 
     constructor(app: App, private readonly plugin: FjgNoteToolbarPlugin, private folder: TFolder,
-        private readonly sourceFile = plugin.getActiveMarkdownFile()) {
+        private readonly sourceFile = plugin.getActiveMarkdownFile(),
+        private readonly fileResultMode?: { onOpenFile?: (filePath: string) => void | Promise<void> }) {
         super(app);
     }
 
@@ -1044,7 +1055,7 @@ class FolderNavigatorModal extends Modal {
         const controls = el.createDiv({ cls: 'fjg-note-toolbar-modal__controls' });
         this.searchInput = controls.createEl('input', {
             cls: 'fjg-note-toolbar-modal__search',
-            attr: { type: 'search', placeholder: 'Search notes and folders...', value: this.query }
+            attr: { type: 'search', placeholder: this.fileResultMode ? 'Search files and folders...' : 'Search notes and folders...', value: this.query }
         });
         this.searchInput.addEventListener('input', event => {
             this.query = this.searchInput.value;
@@ -1103,7 +1114,7 @@ class FolderNavigatorModal extends Modal {
         // One walk maintains the original distinct browsing/search exclusions.
         const walk = (parent: TFolder, depth: number, visible: boolean) => {
             for (const entry of parent.children) {
-                if (entry instanceof TFile && entry.extension === 'md') {
+                if (entry instanceof TFile && (this.fileResultMode || entry.extension === 'md')) {
                     if (depth === 0 || include) notes.push(entry);
                     if (visible) recursiveNotes.push(entry);
                 } else if (entry instanceof TFolder) {
@@ -1173,23 +1184,25 @@ class FolderNavigatorModal extends Modal {
         if (this.query.trim()) {
             this.renderSearchResults();
         } else {
-            const rootSections = this.isRootFolder() && this.renderRootFolderSections(this.results);
+            const rootSections = !this.fileResultMode && this.isRootFolder() && this.renderRootFolderSections(this.results);
+            const showFolders = this.fileResultMode || this.plugin.settings.showFoldersInPopups;
+            const showFiles = this.fileResultMode || this.plugin.settings.showNotesInPopups;
             let notes: TFile[] = [], folders: TFolder[] = [];
             if (!rootSections) {
                 ({ notes, folders } = this.getSnapshot(this.folder));
-                if (this.plugin.settings.showFoldersInPopups) this.renderFolderSection(this.results, folders);
-                if (this.plugin.settings.showNotesInPopups) this.renderNoteSection(this.results, 'Notes', notes);
+                if (showFolders) this.renderFolderSection(this.results, folders);
+                if (showFiles) this.renderNoteSection(this.results, this.fileResultMode ? 'Files' : 'Notes', notes);
             }
-            const linked = this.getLinkedNotes().filter(file => !this.isNoteInScope(file));
-            if (this.plugin.settings.showNotesInPopups) this.renderNoteSection(this.results, 'Linked notes', linked);
-            if (!rootSections && (!this.plugin.settings.showFoldersInPopups || !folders.length) &&
-                (!this.plugin.settings.showNotesInPopups || (!notes.length && !linked.length))) this.renderNoMatches();
+            const linked = this.fileResultMode ? [] : this.getLinkedNotes().filter(file => !this.isNoteInScope(file));
+            if (showFiles) this.renderNoteSection(this.results, 'Linked notes', linked);
+            if (!rootSections && (!showFolders || !folders.length) &&
+                (!showFiles || (!notes.length && !linked.length))) this.renderNoMatches();
         }
         this.flushRows();
     }
 
     private renderNoMatches(): void {
-        this.results.createDiv({ cls: 'fjg-note-toolbar-modal__empty', text: 'No matching notes or folders.' });
+        this.results.createDiv({ cls: 'fjg-note-toolbar-modal__empty', text: this.fileResultMode ? 'No matching files or folders.' : 'No matching notes or folders.' });
     }
 
     private getRootFolders(): TFolder[] {
@@ -1199,12 +1212,13 @@ class FolderNavigatorModal extends Modal {
 
     private toResult(entry: TFile | TFolder): NavigatorResult {
         const isFolder = entry instanceof TFolder;
-        return { path: entry.path, entry, isFolder, title: isFolder ? entry.name : entry.basename };
+        return { path: entry.path, entry, isFolder, title: isFolder || (this.fileResultMode && entry.extension !== 'md') ? entry.name : entry.basename };
     }
 
     private renderSearchResults(): void {
-        const { showFoldersInPopups, showNotesInPopups } = this.plugin.settings;
-        const roots = this.isRootFolder() ? this.getRootFolders() : [];
+        const showFoldersInPopups = this.fileResultMode || this.plugin.settings.showFoldersInPopups;
+        const showNotesInPopups = this.fileResultMode || this.plugin.settings.showNotesInPopups;
+        const roots = this.isRootFolder() && !this.fileResultMode ? this.getRootFolders() : [];
         const candidates: NavigatorResult[] = [];
         if (roots.length) {
             for (const root of roots) {
@@ -1226,7 +1240,7 @@ class FolderNavigatorModal extends Modal {
                 for (const note of snapshot.notes) candidates.push(this.toResult(note));
             }
         }
-        if (showNotesInPopups) {
+        if (showNotesInPopups && !this.fileResultMode) {
             for (const linked of this.getLinkedNotes()) {
                 if (!this.isNoteInScope(linked)) candidates.push(this.toResult(linked));
             }
@@ -1361,8 +1375,18 @@ class FolderNavigatorModal extends Modal {
                     this.scheduleRender();
                     return;
                 }
-                this.plugin.openFile(entry);
+                if (!this.fileResultMode) {
+                    void this.plugin.openFile(entry);
+                    this.close();
+                    return;
+                }
+                const destination = this.fileResultMode.onOpenFile;
                 this.close();
+                void Promise.resolve().then(() => {
+                    if (this.app.vault.getAbstractFileByPath(entry.path) !== entry) throw new Error('missing file');
+                    return destination ? destination(entry.path) : this.plugin.openFile(entry);
+                }).catch(() => new Notice('Could not open that file.'));
+
             }
         });
     }
