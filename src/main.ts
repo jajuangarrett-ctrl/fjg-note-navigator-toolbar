@@ -520,22 +520,27 @@ export default class FjgNoteToolbarPlugin extends Plugin {
 	}
 
 	async copySystemFolderPath(folder: TFolder): Promise<void> {
-		const root = folder.path === "/" || folder.path === "";
-		if ((root ? this.app.vault.getRoot() : this.app.vault.getAbstractFileByPath(folder.path)) !== folder) {
-			new Notice("That folder is no longer available.");
+		return this.copySystemEntryPath(folder);
+	}
+
+	async copySystemEntryPath(entry: TFile | TFolder): Promise<void> {
+		const kind = entry instanceof TFolder ? "folder" : "file";
+		const root = kind === "folder" && (entry.path === "/" || entry.path === "");
+		if ((root ? this.app.vault.getRoot() : this.app.vault.getAbstractFileByPath(entry.path)) !== entry) {
+			new Notice(`That ${kind} is no longer available.`);
 			return;
 		}
 		let path: string | null = null;
-		try { path = this.getFullPath(root ? "" : folder.path); } catch { /* Unavailable adapter path. */ }
+		try { path = this.getFullPath(root ? "" : entry.path); } catch { /* Unavailable adapter path. */ }
 		if (!path || !/^(?:\/|[A-Za-z]:[\\/]|\\\\)/.test(path)) {
 			new Notice("Full system paths are not available here. Nothing copied.");
 			return;
 		}
 		try {
 			await navigator.clipboard.writeText(path);
-			new Notice("Copied full folder path.");
+			new Notice(`Copied full ${kind} path.`);
 		} catch {
-			new Notice("Could not copy folder path.");
+			new Notice(`Could not copy ${kind} path.`);
 		}
 	}
 
@@ -1350,6 +1355,12 @@ class FolderNavigatorModal extends Modal {
             void this.plugin.copySystemFolderPath(entry);
             return true;
         }
+        if (this.fileResultMode && entry instanceof TFile && event.shiftKey && !event.metaKey && !event.ctrlKey) {
+            event.preventDefault();
+            event.stopPropagation();
+            void this.plugin.copySystemEntryPath(entry);
+            return true;
+        }
         if (this.fileResultMode?.suppressReveal) return false;
         if (event.shiftKey && event.altKey) {
             event.preventDefault();
@@ -1398,7 +1409,8 @@ class FolderNavigatorModal extends Modal {
         text.createSpan({ cls: 'fjg-note-toolbar-modal__row-title', text: title || 'Vault root' });
         text.createSpan({ cls: 'fjg-note-toolbar-modal__row-path', text: isFolder ? this.plugin.displayPath(entry) : entry.path });
         if (isFolder) button.title = 'Shift–Option–click: Copy full folder path';
-        else if (!this.fileResultMode?.suppressReveal) button.title = 'Shift–Option–click: Show in Files';
+        else if (this.fileResultMode) button.title = 'Shift-click or Shift–Option–click: Copy full file path';
+        else button.title = 'Shift–Option–click: Show in Files';
         button.addEventListener('click', event => {
             if (this.handleResultModifier(event, entry)) return;
             if (entry instanceof TFolder) {

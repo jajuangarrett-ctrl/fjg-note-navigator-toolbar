@@ -423,6 +423,22 @@ async function main() {
   const photoRow = fromFile.contentEl.findAll("fjg-note-toolbar-modal__row").find(row => row.find("fjg-note-toolbar-modal__row-path")?.textContent === jpg.path);
   assert(photoRow);
   assert.equal(photoRow.find("fjg-note-toolbar-modal__row-title").textContent, "Map.jpg");
+  const beforeResultReveal = revealed.length;
+  for (const alt of [false, true]) {
+    photoRow.click(true, alt);
+    await Promise.resolve();
+    assert.equal(copied.at(-1), "/Users/Test/FJG Vault/" + jpg.path);
+    assert.equal(notices.at(-1), "Copied full file path.");
+    assert.equal(revealed.length, beforeResultReveal);
+    assert.deepEqual(opened, []);
+    assert(!fromFile.closed);
+  }
+  clipboardFailure = true;
+  photoRow.click(true);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(notices.at(-1), "Could not copy file path.");
+  assert(!fromFile.closed);
+  clipboardFailure = false;
   photoRow.click();
   await new Promise(resolve => setImmediate(resolve));
   assert.deepEqual(opened, [jpg.path]);
@@ -453,6 +469,11 @@ async function main() {
   const hostedPdf = hosted.contentEl.findAll("fjg-note-toolbar-modal__row").find(row => row.find("fjg-note-toolbar-modal__row-path")?.textContent === pdf.path);
   const revealCount = revealed.length;
   hostedPdf.click(true,true);
+  await Promise.resolve();
+  assert.equal(copied.at(-1), "/Users/Test/FJG Vault/" + pdf.path);
+  assert.deepEqual(opened, [jpg.path]);
+  assert(!hosted.closed);
+  hostedPdf.click();
   await new Promise(resolve => setImmediate(resolve));
   assert.deepEqual(opened, [jpg.path,pdf.path]);
   assert.equal(revealed.length, revealCount);
