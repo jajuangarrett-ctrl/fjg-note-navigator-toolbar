@@ -519,6 +519,26 @@ export default class FjgNoteToolbarPlugin extends Plugin {
 		}
 	}
 
+	async copySystemFolderPath(folder: TFolder): Promise<void> {
+		const root = folder.path === "/" || folder.path === "";
+		if ((root ? this.app.vault.getRoot() : this.app.vault.getAbstractFileByPath(folder.path)) !== folder) {
+			new Notice("That folder is no longer available.");
+			return;
+		}
+		let path: string | null = null;
+		try { path = this.getFullPath(root ? "" : folder.path); } catch { /* Unavailable adapter path. */ }
+		if (!path || !/^(?:\/|[A-Za-z]:[\\/]|\\\\)/.test(path)) {
+			new Notice("Full system paths are not available here. Nothing copied.");
+			return;
+		}
+		try {
+			await navigator.clipboard.writeText(path);
+			new Notice("Copied full folder path.");
+		} catch {
+			new Notice("Could not copy folder path.");
+		}
+	}
+
 	async copyCurrentLocation(kind: CopyAction): Promise<void> {
 		const file = this.getActiveMarkdownFile();
 		if (!file) {
@@ -1301,7 +1321,7 @@ class FolderNavigatorModal extends Modal {
             const label = toggle.createSpan({ cls: 'fjg-note-toolbar-modal__folder-toggle-label' });
             label.createSpan({ cls: 'fjg-note-toolbar-modal__folder-toggle-title', text: folder.name });
             label.createSpan({ cls: 'fjg-note-toolbar-modal__folder-toggle-meta', text: `${notes.length} notes${folders.length ? `, ${folders.length} folders` : ''}` });
-            toggle.title = 'Shift–Option–click: Show in Files';
+            toggle.title = 'Shift–Option–click: Copy full folder path';
             toggle.addEventListener('click', event => {
                 if (this.handleResultModifier(event, folder)) return;
                 if (expanded) {
@@ -1324,6 +1344,13 @@ class FolderNavigatorModal extends Modal {
     }
 
     handleResultModifier(event: MouseEvent, entry: TFile | TFolder) {
+        if (entry instanceof TFolder && event.shiftKey && event.altKey && !event.metaKey && !event.ctrlKey) {
+            event.preventDefault();
+            event.stopPropagation();
+            void this.plugin.copySystemFolderPath(entry);
+            return true;
+        }
+        if (this.fileResultMode?.suppressReveal) return false;
         if (event.shiftKey && event.altKey) {
             event.preventDefault();
             event.stopPropagation();
@@ -1370,9 +1397,10 @@ class FolderNavigatorModal extends Modal {
         const text = button.createSpan({ cls: 'fjg-note-toolbar-modal__row-text' });
         text.createSpan({ cls: 'fjg-note-toolbar-modal__row-title', text: title || 'Vault root' });
         text.createSpan({ cls: 'fjg-note-toolbar-modal__row-path', text: isFolder ? this.plugin.displayPath(entry) : entry.path });
-        if (!this.fileResultMode?.suppressReveal) button.title = 'Shift–Option–click: Show in Files';
+        if (isFolder) button.title = 'Shift–Option–click: Copy full folder path';
+        else if (!this.fileResultMode?.suppressReveal) button.title = 'Shift–Option–click: Show in Files';
         button.addEventListener('click', event => {
-            if (!this.fileResultMode?.suppressReveal && this.handleResultModifier(event, entry)) return;
+            if (this.handleResultModifier(event, entry)) return;
             if (entry instanceof TFolder) {
                 this.navigateToFolder(entry);
             } else {

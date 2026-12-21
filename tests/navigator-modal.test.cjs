@@ -156,6 +156,7 @@ const app = {
     }
   },
   vault: {
+    adapter: { getFullPath: path => "/Users/Test/FJG Vault/" + path },
     getRoot: () => root,
     getName: () => "FJG Vault",
     getAbstractFileByPath: path => byPath[path] || null,
@@ -209,16 +210,14 @@ async function main() {
   assert.equal(copied.at(-1), "00 Inbox");
   assert.equal(firstModal.expandedRootFolderPaths.size, 0);
 
-  // Shift-Option takes precedence over Shift-only even for top-level groups.
-  const copiedBeforeImport = copied.length;
+  // Shift-Option copies the full path without expanding or closing a top-level group.
   toggle.click(true, true);
   await new Promise(resolve => setImmediate(resolve));
-  assert.deepEqual(revealed,[inbox]);
-  assert.deepEqual(revealedLeaves,[explorerLeaf]);
-  assert(firstModal.closed);
-  command.callback();
-  firstModal=lastModal;
-  toggle=firstModal.contentEl.find("fjg-note-toolbar-modal__folder-toggle");
+  assert.equal(copied.at(-1), "/Users/Test/FJG Vault/00 Inbox");
+  assert.equal(firstModal.expandedRootFolderPaths.size, 0);
+  assert.equal(revealed.length, 0);
+  assert(!firstModal.closed);
+  const copiedBeforeImport = copied.length;
   toggle.click(true, true, true);
   assert.equal(pickers.length, 0);
   const uploadTop=lastModal;
@@ -374,8 +373,10 @@ async function main() {
   flushFrames();
   reopened.contentEl.findAll("fjg-note-toolbar-modal__row")[0].click(true,true);
   await new Promise(resolve => setImmediate(resolve));
-  assert.equal(revealed.at(-1),abc);
-  assert(reopened.closed);
+  assert.equal(copied.at(-1), "/Users/Test/FJG Vault/" + abc.path);
+  assert.equal(revealed.at(-1),exactNote);
+  assert(!reopened.closed);
+  reopened.close();
   command.callback();
   const following = lastModal;
   const field = following.contentEl.find("fjg-note-toolbar-modal__search");
@@ -401,6 +402,7 @@ async function main() {
   clipboardFailure = true;
   await plugin.copyVaultFolderPath(nested);
   assert.equal(notices.at(-1), "Could not copy folder path.");
+  clipboardFailure = false;
   assert.equal(lastModal.folder, root);
   following.close();
   const spaced = new TFolder("00 Inbox/Teaching ", inbox);
@@ -428,6 +430,23 @@ async function main() {
   assert.equal(plugin.openFolderNavigatorForFile("00 Inbox/Teaching/Project.pdf", () => assert.fail()), false);
   assert.equal(lastModal, fromFile);
   assert.equal(plugin.openFolderNavigatorAtPath("00 Inbox/Teaching", () => assert.fail()), false);
+  assert.equal(plugin.openFolderNavigatorAtPath(inbox.path, path => { opened.push(path); }), true);
+  const parentHost = lastModal;
+  const spacedRow = parentHost.contentEl.findAll("fjg-note-toolbar-modal__row").find(row => row.find("fjg-note-toolbar-modal__row-path")?.textContent === spaced.path);
+  assert(spacedRow);
+  spacedRow.click(true, true);
+  await Promise.resolve();
+  assert.equal(copied.at(-1), "/Users/Test/FJG Vault/" + spaced.path);
+  assert.equal(parentHost.folder, inbox);
+  assert(!parentHost.closed);
+  const beforeUnavailable = copied.length;
+  app.vault.adapter.getFullPath = () => "relative/path";
+  spacedRow.click(true, true);
+  await Promise.resolve();
+  assert.equal(copied.length, beforeUnavailable);
+  assert.equal(notices.at(-1), "Full system paths are not available here. Nothing copied.");
+  app.vault.adapter.getFullPath = path => "/Users/Test/FJG Vault/" + path;
+  parentHost.close();
   assert.equal(plugin.openFolderNavigatorAtPath(spaced.path, path => { opened.push(path); }), true);
   const hosted = lastModal;
   assert.equal(hosted.folder, spaced);
