@@ -23,6 +23,7 @@ class FakeElement {
     this.ownerDocument = global.document;
   }
   focus() {}
+  blur() {}
   empty() { this.children = []; }
   addClass() {}
   removeClass() {}
@@ -349,17 +350,17 @@ async function main() {
   search.handlers.input({});
   flushFrames();
   const paths = () => lastModal.contentEl.findAll("fjg-note-toolbar-modal__row-path").map(el => el.textContent);
-  assert.deepEqual(paths(), [abc.path, exactNote.path, looseNote.path, pathOnly.path]);
+  assert.deepEqual(paths(), [abc.path, pathOnly.path, exactNote.path, looseNote.path]);
   assert.equal(searchModal.contentEl.find("fjg-note-toolbar-modal__search"), search);
   const searchRows=searchModal.contentEl.findAll("fjg-note-toolbar-modal__row");
   explorerEnabled=false;
-  searchRows[1].click(true,true);
+  searchRows[2].click(true,true);
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(notices.at(-1),"Enable Obsidian’s Files core plugin to use Show in Files.");
   assert(!searchModal.closed);
   explorerEnabled=true;
   explorerLeaves=[];
-  searchRows[1].click(true,true);
+  searchRows[2].click(true,true);
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(revealed.at(-1),exactNote);
   assert.equal(revealedLeaves.at(-1),explorerLeaf);
@@ -397,6 +398,31 @@ async function main() {
   field.handlers.input({});
   flushFrames();
   assert.deepEqual(following.contentEl.findAll("fjg-note-toolbar-modal__folder-toggle-title").map(el => el.textContent), ["00 Inbox", "02 Programs"]);
+
+  // Group collisions without repeating display labels or merging physical paths.
+  const basic = new TFolder("02 Programs/Basic-Needs", programs);
+  const form = new TFolder(basic.path + "/Basic Needs Form", basic);
+  const tasks = new TFolder(basic.path + "/Basic Needs Tasks", basic);
+  const secondary = new TFolder("00 Inbox/Projects/Basic Needs", nested);
+  programs.children.push(basic); basic.children.push(form, tasks); nested.children.push(secondary);
+  for (const f of [basic, form, tasks, secondary]) byPath[f.path] = f;
+  following.cache.clear();
+  field.value = "Bas"; field.handlers.input({}); flushFrames();
+  assert.deepEqual(following.contentEl.findAll("fjg-note-toolbar-modal__group-title").map(e=>e.textContent), ["Basic-Needs · 2 locations"]);
+  assert.deepEqual(paths(), [basic.path, secondary.path, form.path, tasks.path]);
+  following.results.scrollTop = 73;
+  following.contentEl.findAll("fjg-note-toolbar-modal__row")[1].click();
+  assert.equal(following.folder, secondary);
+  following.navigateBack(); flushFrames();
+  assert.equal(following.folder, root);
+  assert.equal(field.value, "Bas");
+  assert.equal(following.results.scrollTop, 73);
+  // Deleted folder objects must not be navigable even before the cache event arrives.
+  const staleRow = following.contentEl.findAll("fjg-note-toolbar-modal__row")[1];
+  delete byPath[secondary.path]; staleRow.click(); flushFrames();
+  assert.equal(following.folder, root);
+  assert.equal(notices.at(-1), "This folder no longer exists.");
+  byPath[secondary.path] = secondary;
 
   // Clipboard failure leaves the modal usable and shows a useful notice.
   clipboardFailure = true;

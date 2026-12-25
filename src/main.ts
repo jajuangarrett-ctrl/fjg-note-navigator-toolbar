@@ -14,7 +14,7 @@ import {
 	normalizePath,
 	setIcon,
 } from "obsidian";
-import { rankNavigatorResults } from "./navigator-relevance";
+import { rankNavigatorResults, groupNavigatorFolders, navigatorWords } from "./navigator-relevance";
 
 type ToolbarButtonId =
 	| "folderNavigator"
@@ -1023,11 +1023,13 @@ interface NavigatorResult {
     title: string;
     isFolder: boolean;
     entry: TFile | TFolder;
+    locationOnly?: boolean;
 }
 
 class FolderNavigatorModal extends Modal {
     private query = '';
-    private readonly folderHistory: TFolder[] = [];
+    private readonly expandedLocations = new Set<string>();
+    private readonly folderHistory: { folder: TFolder; query: string; scroll: number; expanded: string[] }[] = [];
     private readonly expandedRootFolderPaths = new Set<string>();
     private readonly cache = new Map<string, NavigatorSnapshot>();
     private readonly unsubscribe: (() => void)[] = [];
@@ -1066,6 +1068,17 @@ class FolderNavigatorModal extends Modal {
             [workspace, workspace.on('file-open', invalidate)],
         ] as const;
         for (const [emitter, ref] of refs) this.unsubscribe.push(() => emitter.offref(ref));
+        this.modalEl?.addClass('fjg-navigator-shell');
+        const viewport = this.frameWindow.visualViewport;
+        const fit = () => {
+            if (!viewport || !this.modalEl) return;
+            this.modalEl.style.setProperty('--fjg-viewport-height', `${viewport.height}px`);
+            this.modalEl.style.setProperty('--fjg-viewport-top', `${viewport.offsetTop}px`);
+        };
+        fit();
+        viewport?.addEventListener('resize', fit);
+        viewport?.addEventListener('scroll', fit);
+        this.unsubscribe.push(() => { viewport?.removeEventListener('resize', fit); viewport?.removeEventListener('scroll', fit); });
         this.mount();
         this.render();
         // Focus only when opening/navigating, never on each input update.
@@ -1088,7 +1101,7 @@ class FolderNavigatorModal extends Modal {
         const controls = el.createDiv({ cls: 'fjg-note-toolbar-modal__controls' });
         this.searchInput = controls.createEl('input', {
             cls: 'fjg-note-toolbar-modal__search',
-            attr: { type: 'search', placeholder: this.fileResultMode ? 'Search files and folders...' : 'Search notes and folders...', value: this.query }
+            attr: { type: 'search', placeholder: this.fileResultMode ? 'Search files and folders...' : 'Search notes and folders...', value: this.query, 'aria-label': 'Search folders and files', enterkeyhint: 'search', autocapitalize: 'off', spellcheck: 'false' }
         });
         this.searchInput.addEventListener('input', event => {
             this.query = this.searchInput.value;
@@ -1104,13 +1117,14 @@ class FolderNavigatorModal extends Modal {
         this.parentButton.addEventListener('click', () => {
             if (this.folder.parent) this.navigateToFolder(this.folder.parent);
         });
-        this.results = el.createDiv();
-        // Preserve the original section flex layout without replacing controls.
-        this.results.style.display = 'contents';
+        this.searchInput.addEventListener('keydown', event => {
+            if (event.key === 'Enter') this.searchInput.blur();
+        });
+        this.results = el.createDiv({ cls: 'fjg-note-toolbar-modal__results' });
     }
 
     focusSearch() {
-        if (this.closed) return;
+        if (this.closed || Platform.isMobile) return;
         this.searchInput.focus();
         // Search inputs do not support setSelectionRange in every browser.
         try { this.searchInput.setSelectionRange(this.query.length, this.query.length); } catch {}
@@ -1207,6 +1221,8 @@ class FolderNavigatorModal extends Modal {
         heading.createEl('h2', { text: 'Folder navigator' });
         const path = this.plugin.displayPath(this.folder);
         heading.createEl('p', { text: path, attr: { title: path } });
+        const close = this.header.createEl('button', { cls: 'fjg-note-toolbar-modal__close', text: 'Close', attr: { type: 'button', 'aria-label': 'Close folder navigator' } });
+        close.addEventListener('click', () => this.close());
         this.parentButton.hidden = !this.folder.parent;
         this.results.empty();
         if (!this.liveFolder(this.folder)) {
@@ -1280,9 +1296,26 @@ class FolderNavigatorModal extends Modal {
         }
         const matches = rankNavigatorResults(candidates, this.query);
         if (!matches.length) return this.renderNoMatches();
-        const section = this.results.createDiv({ cls: 'fjg-note-toolbar-modal__section fjg-note-toolbar-modal__section--notes' });
-        section.createEl('h3', { text: 'Search results' });
-        this.queueRows(section.createDiv({ cls: 'fjg-note-toolbar-modal__list' }), matches);
+        const folders = matches.filter(result => result.isFolder);
+        if (folders.length) {
+            const section = this.results.createDiv({ cls: 'fjg-note-toolbar-modal__section fjg-note-toolbar-modal__section--folders' });
+            section.createEl('h3', { text: 'Folders' });
+            const named = folders.filter(result => navigatorWords(result.title).includes(navigatorWords(this.query)));
+            const locationMatches = folders.filter(result => !named.includes(result));
+            this.renderFolderGroups(section.createDiv({ cls: 'fjg-note-toolbar-modal__list' }), named);
+            if (locationMatches.length) {
+                const more = section.createEl('details', { cls: 'fjg-note-toolbar-modal__more' });
+                more.createEl('summary', { text: `Matching folder locations (${locationMatches.length})` });
+                this.rememberExpansion(more, 'location-matches');
+                this.renderFolderGroups(more.createDiv({ cls: 'fjg-note-toolbar-modal__list' }), locationMatches);
+            }
+        }
+        const files = matches.filter(result => !result.isFolder);
+        if (files.length) {
+            const section = this.results.createDiv({ cls: 'fjg-note-toolbar-modal__section fjg-note-toolbar-modal__section--notes' });
+            section.createEl('h3', { text: this.fileResultMode ? 'Files' : 'Notes' });
+            this.queueRows(section.createDiv({ cls: 'fjg-note-toolbar-modal__list' }), files);
+        }
     }
 
     isRootFolder() { return this.folder.path === '/' || this.folder.path === ''; }
@@ -1296,16 +1329,34 @@ class FolderNavigatorModal extends Modal {
     }
     navigateBack() {
         const previous = this.folderHistory.pop();
-        if (previous) this.navigateToFolder(previous, false);
+        if (previous) {
+            this.folder = previous.folder;
+            this.query = previous.query;
+            this.searchInput.value = this.query;
+            this.expandedRootFolderPaths.clear();
+            previous.expanded.forEach(path => this.expandedRootFolderPaths.add(path));
+            this.render();
+            // Wait for incremental rows before restoring a deep scroll position.
+            const restore = () => {
+                if (this.closed || this.folder !== previous.folder || this.query !== previous.query) return;
+                this.results.scrollTop = previous.scroll;
+                if (this.rowTasks.length) this.frameWindow.requestAnimationFrame(restore);
+            };
+            restore();
+        }
         else if (this.folder.parent) this.navigateToFolder(this.folder.parent, false);
     }
     navigateToFolder(folder: TFolder, recordHistory = true) {
-        if (recordHistory && folder.path !== this.folder.path) this.folderHistory.push(this.folder);
+        if (!this.liveFolder(folder)) { new Notice('This folder no longer exists.'); this.scheduleRender(); return; }
+        if (recordHistory && folder.path !== this.folder.path) this.folderHistory.push({ folder: this.folder,
+            query: this.query, scroll: this.results.scrollTop, expanded: [...this.expandedRootFolderPaths] });
         this.folder = folder;
         this.query = '';
         this.searchInput.value = '';
         this.expandedRootFolderPaths.clear();
         this.render();
+        this.results.scrollTop = 0;
+        if (Platform.isMobile) this.searchInput.blur();
         this.focusSearch();
     }
 
@@ -1403,10 +1454,10 @@ class FolderNavigatorModal extends Modal {
     }
     renderRow(el: HTMLElement, result: NavigatorResult) {
         const { entry, isFolder, title } = result;
-        const button = el.createEl('button', { cls: 'fjg-note-toolbar-modal__row', attr: { type: 'button' } });
+        const button = el.createEl('button', { cls: 'fjg-note-toolbar-modal__row', attr: { type: 'button', 'data-path': result.path, 'data-kind': isFolder ? 'folder' : 'file', 'aria-label': `${title}: ${result.path}` } });
         setIcon(button.createSpan({ cls: 'fjg-note-toolbar-modal__row-icon' }), isFolder ? 'folder' : 'file-text');
         const text = button.createSpan({ cls: 'fjg-note-toolbar-modal__row-text' });
-        text.createSpan({ cls: 'fjg-note-toolbar-modal__row-title', text: title || 'Vault root' });
+        if (!result.locationOnly) text.createSpan({ cls: 'fjg-note-toolbar-modal__row-title', text: title || 'Vault root' });
         text.createSpan({ cls: 'fjg-note-toolbar-modal__row-path', text: isFolder ? this.plugin.displayPath(entry) : entry.path });
         if (isFolder) button.title = 'Shift–Option–click: Copy full folder path';
         else if (this.fileResultMode) button.title = 'Shift-click or Shift–Option–click: Copy full file path';
@@ -1438,7 +1489,30 @@ class FolderNavigatorModal extends Modal {
             }
         });
     }
-    renderInlineFolderRows(el: HTMLElement, entries: TFolder[]) { this.queueRows(el, entries.map(entry => this.toResult(entry))); }
+    rememberExpansion(details: HTMLDetailsElement, name: string) {
+        const key = JSON.stringify([this.folder.path, this.query, name]);
+        details.open = this.expandedLocations.has(key);
+        details.addEventListener('toggle', () => {
+            if (details.open) this.expandedLocations.add(key);
+            else this.expandedLocations.delete(key);
+        });
+    }
+    renderFolderGroups(el: HTMLElement, entries: NavigatorResult[]) {
+        for (const group of groupNavigatorFolders(entries)) {
+            if (group.entries.length === 1) {
+                this.queueRows(el.createDiv({ cls: 'fjg-note-toolbar-modal__single-folder' }), group.entries);
+            } else {
+                const locations = el.createDiv({ cls: 'fjg-note-toolbar-modal__locations' });
+                locations.createEl('h4', { cls: 'fjg-note-toolbar-modal__group-title', text: `${group.title} · ${group.entries.length} locations` });
+                this.queueRows(locations.createDiv(), [{ ...group.entries[0], locationOnly: true }]);
+                const more = locations.createEl('details', { cls: 'fjg-note-toolbar-modal__more' });
+                more.createEl('summary', { text: `${group.entries.length - 1} other locations` });
+                this.rememberExpansion(more, group.entries[0].path);
+                this.queueRows(more.createDiv({ cls: 'fjg-note-toolbar-modal__list' }), group.entries.slice(1).map(entry => ({ ...entry, locationOnly: true })));
+            }
+        }
+    }
+    renderInlineFolderRows(el: HTMLElement, entries: TFolder[]) { this.renderFolderGroups(el, entries.map(entry => this.toResult(entry))); }
     renderInlineNoteRows(el: HTMLElement, entries: TFile[]) { this.queueRows(el, entries.map(entry => this.toResult(entry))); }
     renderFolderSection(el: HTMLElement, entries: TFolder[]) {
         const section = el.createDiv({ cls: `fjg-note-toolbar-modal__section fjg-note-toolbar-modal__section--folders${entries.length ? ' fjg-note-toolbar-modal__section--folders-populated' : ''}` });

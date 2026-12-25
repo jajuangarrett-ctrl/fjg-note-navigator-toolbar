@@ -1,3 +1,13 @@
+## Folder Navigator 0.1.41 — mobile results and exact locations
+
+Folder results precede a separate Files (or Notes) section. Actual numbered roots and their primary children take priority; names are alphabetical within those levels. Case, whitespace and punctuation variants share one display heading, while every exact path remains a separate selectable location. Secondary locations expand beneath the heading; folders matching only through their location expand separately. Nothing is moved, renamed, merged or deleted.
+
+The navigator uses one scrolling results area with persistent search, Close, Back and Parent controls, wrapping paths and touch targets. On mobile it fills the available visual viewport, respects safe insets, and does not refocus search after drilling into a folder. Enter dismisses search focus. Back restores the prior query, scroll position and expanded groups. Existing filters, copy-path modifiers and host callbacks remain available.
+
+VCC Quick Actions → Folder Navigator, Duo's Navigator toolbar action and the exact-file API used by File Focus share this implementation. No VCC, Companion or Duo release is required.
+
+Validation: build/typecheck and six automated tests passed, plus native VCC entry-point checks for grouped locations, exact selection, Back/search state, root priority, empty results, and the in-VCC file preview. Responsive checks passed at 1100×800, 320×640, 386×720 and 867×430, plus reduced-height keyboard simulations. Physical Duo and its keyboard remain unverified.
+
 # FJG Note Navigator Toolbar
 
 ## Purpose
