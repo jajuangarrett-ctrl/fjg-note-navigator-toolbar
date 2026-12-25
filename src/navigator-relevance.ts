@@ -43,30 +43,21 @@ export function rankNavigatorResults<T extends NavigatorCandidate>(candidates: I
     return ranked.map(result => result.item);
 }
 
-/** Group labels only: paths remain exact, including punctuation and whitespace. */
-export function groupNavigatorFolders<T extends NavigatorCandidate>(items: Iterable<T>): { title: string; entries: T[] }[] {
-    const groups = new Map<string, T[]>(), seen = new Set<string>();
-    for (const item of items) {
-        if (!item.isFolder || seen.has(item.path)) continue;
+/** Natural folder-name order; exact physical paths are never normalized or merged. */
+export function sortNavigatorFolders<T extends NavigatorCandidate>(items: Iterable<T>): T[] {
+    const seen = new Set<string>();
+    const folders = [...items].filter(item => {
+        if (!item.isFolder || seen.has(item.path)) return false;
         seen.add(item.path);
-        const key = navigatorWords(item.title);
-        const group = groups.get(key) ?? [];
-        group.push(item);
-        groups.set(key, group);
-    }
-    const compareLocation = (a: T, b: T) => {
-        const ap = a.path.split('/'), bp = b.path.split('/');
-        // Actual numbered roots and their direct children precede nested lookalikes.
-        const tier = (parts: string[]) => /^\d{2}(?:\s|$)/.test(parts[0]) && parts.length <= 2 ? parts.length - 1 : 2;
-        return tier(ap) - tier(bp) || ap.length - bp.length || a.path.localeCompare(b.path);
+        return true;
+    });
+    const nameTier = (name: string) => /^\d/.test(name) ? 0 : /\p{L}/u.test(name) ? 1 : 2;
+    const locationTier = (path: string) => {
+        const parts = path.split('/');
+        return /^\d{2}(?:\s|$)/.test(parts[0]) && parts.length <= 2 ? parts.length - 1 : 2;
     };
-    const mainTier = (entries: T[]) => Math.min(...entries.map(item => {
-        const parts = item.path.split('/');
-        return /^\d{2}(?:\s|$)/.test(parts[0]) && parts.length <= 3 ? parts.length - 1 : 3;
-    }));
-    return [...groups.entries()].sort(([a, aa], [b, bb]) => mainTier(aa) - mainTier(bb) || a.localeCompare(b, undefined, { numeric: true }))
-        .map(([, entries]) => {
-            entries.sort(compareLocation);
-            return { title: entries[0].title, entries };
-        });
+    return folders.sort((a, b) => nameTier(a.title) - nameTier(b.title) ||
+        navigatorWords(a.title).localeCompare(navigatorWords(b.title), undefined, { numeric: true }) ||
+        locationTier(a.path) - locationTier(b.path) || a.path.split('/').length - b.path.split('/').length ||
+        a.path.localeCompare(b.path));
 }

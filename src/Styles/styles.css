@@ -663,3 +663,32 @@
     cursor: pointer;
     overflow-wrap: anywhere;
 }
+
+/* Folder browsing follows the vault tree: one quiet, touch-friendly row per folder. */
+.fjg-note-toolbar-modal--navigator .fjg-note-toolbar-modal__row[data-kind="folder"] {
+    min-height: 48px;
+    padding: 10px 12px;
+    grid-template-columns: 22px minmax(0, 1fr);
+    gap: 12px;
+    border-radius: 9px;
+    box-shadow: none;
+    background: var(--background-secondary);
+}
+.fjg-note-toolbar-modal--navigator .fjg-note-toolbar-modal__row[data-kind="folder"]:hover,
+.fjg-note-toolbar-modal--navigator .fjg-note-toolbar-modal__row[data-kind="folder"]:focus-visible {
+    background: var(--background-modifier-hover);
+}
+.fjg-note-toolbar-modal--navigator .fjg-note-toolbar-modal__row[data-kind="folder"] .fjg-note-toolbar-modal__row-title {
+    font-size: 16px;
+    font-weight: 400;
+}
+.fjg-note-toolbar-modal--navigator .fjg-note-toolbar-modal__row[data-kind="folder"] .fjg-note-toolbar-modal__row-icon {
+    width: 22px;
+    height: 22px;
+    color: var(--text-normal);
+}
+.fjg-note-toolbar-modal--navigator .fjg-note-toolbar-modal__row[data-kind="folder"] .svg-icon {
+    width: 22px;
+    height: 22px;
+    stroke-width: 1.7px;
+}

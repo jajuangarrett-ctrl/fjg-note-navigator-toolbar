@@ -6,7 +6,7 @@ This fork started from `chrisgurney/obsidian-note-toolbar`, then was rebuilt aro
 
 ## Features
 
-- Folder Navigator button opens a searchable popup for the vault root by default, including notes, subfolders, parent navigation when browsing deeper folders, and linked notes from the active note.
+- Folder Navigator opens a searchable list of the live vault root folders by default. Numbered names come first, followed by alphabetical names. Tap a folder to browse its direct children; files and linked notes appear separately.
 - Copy Page Text runs FJG File Focus's existing action to copy the active note's Markdown body without YAML properties.
 - Copy Location menu copies vault-relative paths, full system paths, Obsidian URI links, wiki links, and Markdown file links.
 - Recent Notes popup shows recently opened notes, with notes from the current folder first.
@@ -61,7 +61,7 @@ Available settings:
 - Whether popups show notes, folders, or both.
 - Sort order: File Name (A to Z), Created (New to Old), File Size (Big to Small), or Last Update (New to Old).
 - Maximum number of recent notes retained.
-- Whether folder popups include notes from subfolders.
+- Whether folder popups include notes from subfolders. In Folder Navigator, folder rows always show direct children; this preference affects files only.
 
 Shortcut paths are vault-relative by default. Desktop open actions also accept full system paths for project folders outside the vault, including `~/...` paths.
 

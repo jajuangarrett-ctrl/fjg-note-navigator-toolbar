@@ -191,7 +191,7 @@ async function main() {
   command.callback();
   assert.equal(lastModal.folder, root);
   let firstModal = lastModal;
-  let toggle = firstModal.contentEl.find("fjg-note-toolbar-modal__folder-toggle");
+  let toggle = firstModal.contentEl.find("fjg-note-toolbar-modal__row");
   assert(toggle);
 
   // On drill-down the Back button and heading share a header, with the full path in a tooltip.
@@ -203,19 +203,19 @@ async function main() {
   assert.equal(header.children[1].children[1].attributes.title, "00 Inbox/Projects");
   header.children[0].click();
   assert.equal(firstModal.folder, root);
-  toggle = firstModal.contentEl.find("fjg-note-toolbar-modal__folder-toggle");
+  toggle = firstModal.contentEl.find("fjg-note-toolbar-modal__row");
 
   // Shift-click on a root folder copies its vault-relative path without expanding it.
   toggle.click(true);
   await Promise.resolve();
   assert.equal(copied.at(-1), "00 Inbox");
-  assert.equal(firstModal.expandedRootFolderPaths.size, 0);
+  assert.equal(firstModal.folder, root);
 
   // Shift-Option copies the full path without expanding or closing a top-level group.
   toggle.click(true, true);
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(copied.at(-1), "/Users/Test/FJG Vault/00 Inbox");
-  assert.equal(firstModal.expandedRootFolderPaths.size, 0);
+  assert.equal(firstModal.folder, root);
   assert.equal(revealed.length, 0);
   assert(!firstModal.closed);
   const copiedBeforeImport = copied.length;
@@ -228,19 +228,19 @@ async function main() {
   assert.equal(pickers.length,1);
   assert(pickers[0].opened);
   assert.equal(copied.length, copiedBeforeImport);
-  assert.equal(firstModal.expandedRootFolderPaths.size, 0);
+  assert.equal(firstModal.folder, root);
   pickers[0].handlers.change(); // Cancel: no selected file and no write.
   assert.equal(createdFiles.length, 0);
 
-  // Normal click expands; a nested row Shift-click copies and does not navigate.
+  // Normal click drills down; a child row Shift-click copies without navigating.
   toggle.click(false);
-  assert(firstModal.expandedRootFolderPaths.has("00 Inbox"));
+  assert.equal(firstModal.folder, inbox);
   const rows = firstModal.contentEl.findAll("fjg-note-toolbar-modal__row");
   assert.equal(rows.length, 1);
   rows[0].click(true);
   await Promise.resolve();
   assert.equal(copied.at(-1), "00 Inbox/Projects");
-  assert.equal(firstModal.folder, root);
+  assert.equal(firstModal.folder, inbox);
 
   // A nested folder receives the selected local file; an existing name gets
   // a numbered destination while its original file remains untouched.
@@ -257,7 +257,7 @@ async function main() {
   uploadNested.contentEl.find("mod-cta").click();
   assert.equal(pickers.length, 2);
   assert.equal(copied.length, copiedBeforeImport + 1);
-  assert.equal(firstModal.folder, root);
+  assert.equal(firstModal.folder, inbox);
   pickers[1].files = [localFile];
   pickers[1].handlers.change();
   await new Promise(resolve => setImmediate(resolve));
@@ -349,7 +349,7 @@ async function main() {
   search.value = "  aBc  ";
   search.handlers.input({});
   flushFrames();
-  const paths = () => lastModal.contentEl.findAll("fjg-note-toolbar-modal__row-path").map(el => el.textContent);
+  const paths = () => lastModal.contentEl.findAll("fjg-note-toolbar-modal__row").map(el => el.attributes["data-path"]);
   assert.deepEqual(paths(), [abc.path, pathOnly.path, exactNote.path, looseNote.path]);
   assert.equal(searchModal.contentEl.find("fjg-note-toolbar-modal__search"), search);
   const searchRows=searchModal.contentEl.findAll("fjg-note-toolbar-modal__row");
@@ -397,9 +397,9 @@ async function main() {
   field.value = "";
   field.handlers.input({});
   flushFrames();
-  assert.deepEqual(following.contentEl.findAll("fjg-note-toolbar-modal__folder-toggle-title").map(el => el.textContent), ["00 Inbox", "02 Programs"]);
+  assert.deepEqual(following.contentEl.findAll("fjg-note-toolbar-modal__row-title").map(el => el.textContent), ["00 Inbox", "02 Programs"]);
 
-  // Group collisions without repeating display labels or merging physical paths.
+  // Every matching folder keeps its own name; only ambiguous names need context.
   const basic = new TFolder("02 Programs/Basic-Needs", programs);
   const form = new TFolder(basic.path + "/Basic Needs Form", basic);
   const tasks = new TFolder(basic.path + "/Basic Needs Tasks", basic);
@@ -408,8 +408,15 @@ async function main() {
   for (const f of [basic, form, tasks, secondary]) byPath[f.path] = f;
   following.cache.clear();
   field.value = "Bas"; field.handlers.input({}); flushFrames();
-  assert.deepEqual(following.contentEl.findAll("fjg-note-toolbar-modal__group-title").map(e=>e.textContent), ["Basic-Needs · 2 locations"]);
+  assert.deepEqual(following.contentEl.findAll("fjg-note-toolbar-modal__group-title").map(e=>e.textContent), []);
   assert.deepEqual(paths(), [basic.path, secondary.path, form.path, tasks.path]);
+  assert.deepEqual(following.contentEl.findAll("fjg-note-toolbar-modal__row-title").map(e=>e.textContent), ["Basic-Needs", "Basic Needs", "Basic Needs Form", "Basic Needs Tasks"]);
+  assert.deepEqual(following.contentEl.findAll("fjg-note-toolbar-modal__row-path").map(e=>e.textContent), [programs.path, nested.path]);
+  const incidental = new TFolder("00 Inbox/001 - Hire basic needs support", inbox);
+  inbox.children.push(incidental); byPath[incidental.path] = incidental;
+  following.cache.clear(); field.handlers.input({}); flushFrames();
+  assert.deepEqual(paths().slice(0, 4), [basic.path, secondary.path, form.path, tasks.path]);
+  assert.equal(paths().at(-1), incidental.path);
   following.results.scrollTop = 73;
   following.contentEl.findAll("fjg-note-toolbar-modal__row")[1].click();
   assert.equal(following.folder, secondary);
@@ -431,6 +438,30 @@ async function main() {
   clipboardFailure = false;
   assert.equal(lastModal.folder, root);
   following.close();
+  // The hosted VCC entry uses the same live root list with recursive files enabled.
+  const newRoot = new TFolder("Z Test Root", root);
+  const newChild = new TFolder(newRoot.path + "/Child", newRoot);
+  root.children.push(newRoot); newRoot.children.push(newChild);
+  byPath[newRoot.path] = newRoot; byPath[newChild.path] = newChild;
+  for (const include of [false, true]) {
+    plugin.settings.includeSubfolderContents = include;
+    assert(plugin.openFolderNavigatorAtPath("/", () => {}));
+    flushFrames();
+    assert.deepEqual(paths().filter(path => byPath[path] instanceof TFolder), [inbox.path, programs.path, newRoot.path]);
+    assert.equal(lastModal.contentEl.findAll("fjg-note-toolbar-modal__group-title").length, 0);
+    const rootRow = lastModal.contentEl.findAll("fjg-note-toolbar-modal__row").find(e=>e.attributes["data-path"]===newRoot.path);
+    assert.equal(rootRow.findAll("fjg-note-toolbar-modal__row-path").length, 0);
+    rootRow.click(true); await Promise.resolve();
+    assert.equal(copied.at(-1), newRoot.path);
+    assert.equal(lastModal.folder, root);
+    rootRow.click(); flushFrames();
+    assert.equal(lastModal.folder, newRoot);
+    assert.deepEqual(paths(), [newChild.path]);
+    lastModal.parentButton.click(); flushFrames();
+    assert.equal(lastModal.folder, root);
+    lastModal.close();
+  }
+  plugin.settings.includeSubfolderContents = false;
   const spaced = new TFolder("00 Inbox/Teaching ", inbox);
   spaced.isRoot = () => false;
   const pdf = new TFile("00 Inbox/Teaching /Project.pdf", spaced);
@@ -474,7 +505,7 @@ async function main() {
   assert.equal(plugin.openFolderNavigatorAtPath("00 Inbox/Teaching", () => assert.fail()), false);
   assert.equal(plugin.openFolderNavigatorAtPath(inbox.path, path => { opened.push(path); }), true);
   const parentHost = lastModal;
-  const spacedRow = parentHost.contentEl.findAll("fjg-note-toolbar-modal__row").find(row => row.find("fjg-note-toolbar-modal__row-path")?.textContent === spaced.path);
+  const spacedRow = parentHost.contentEl.findAll("fjg-note-toolbar-modal__row").find(row => row.attributes["data-path"] === spaced.path);
   assert(spacedRow);
   spacedRow.click(true, true);
   await Promise.resolve();

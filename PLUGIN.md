@@ -1,12 +1,12 @@
-## Folder Navigator 0.1.41 — mobile results and exact locations
+## Folder Navigator 0.1.42 — browse the actual folder tree
 
-Folder results precede a separate Files (or Notes) section. Actual numbered roots and their primary children take priority; names are alphabetical within those levels. Case, whitespace and punctuation variants share one display heading, while every exact path remains a separate selectable location. Secondary locations expand beneath the heading; folders matching only through their location expand separately. Nothing is moved, renamed, merged or deleted.
+Ordinary browsing shows one continuous list of the live folder's direct children. Numbered names sort naturally before alphabetical names; folders with only symbols follow. Each compact, lightly rounded row contains one outlined folder icon and the folder's own name. There are no category headings, folder counts, or repeated paths. Newly created roots appear automatically. Tapping a folder opens its direct children.
 
-The navigator uses one scrolling results area with persistent search, Close, Back and Parent controls, wrapping paths and touch targets. On mobile it fills the available visual viewport, respects safe insets, and does not refocus search after drilling into a folder. Enter dismisses search focus. Back restores the prior query, scroll position and expanded groups. Existing filters, copy-path modifiers and host callbacks remain available.
+The include-subfolder-contents preference continues to control file contents, but never flattens the folder tree. Files and linked notes remain in separate sections. Search still reaches descendant folders; each result keeps its own name, with a muted parent location only for ambiguous names or matches in an ancestor path. Exact physical paths stay distinct. Clearing search restores ordinary browsing. Back restores search and scroll; Parent, touch controls, copy gestures, and VCC preview callbacks remain available.
 
-VCC Quick Actions → Folder Navigator, Duo's Navigator toolbar action and the exact-file API used by File Focus share this implementation. No VCC, Companion or Duo release is required.
+The same renderer serves VCC Quick Actions → Folder Navigator and the standalone Navigator. The previous version grouped similarly named folders and prioritized numbered locations, which obscured the familiar vault hierarchy. This version removes that grouping from ordinary browsing and displays search names directly.
 
-Validation: build/typecheck and six automated tests passed, plus native VCC entry-point checks for grouped locations, exact selection, Back/search state, root priority, empty results, and the in-VCC file preview. Responsive checks passed at 1100×800, 320×640, 386×720 and 867×430, plus reduced-height keyboard simulations. Physical Duo and its keyboard remain unverified.
+Validation: build/typecheck and seven automated tests pass, including live roots with recursive file contents on/off, direct children, exact paths, clipboard modifiers, search, and navigation history. Native desktop/mobile-size checks and release details are recorded in the vault handoff. Physical mobile devices and native keyboards require a device check.
 
 # FJG Note Navigator Toolbar
 
@@ -22,7 +22,7 @@ This project was cloned from `chrisgurney/obsidian-note-toolbar` and then custom
 
 Source:
 
-`/Users/franklingarrett/Codex/plugins/custom-note-toolbar/`
+`/Users/franklingarrett/Codex/fjg-navigator-mobile-20261225/`
 
 Installed plugin:
 
@@ -38,9 +38,9 @@ Plugin id: `fjg-note-navigator-toolbar`
 
 Plugin name: `FJG Note Navigator Toolbar`
 
-Version: `0.1.34`
+Version: `0.1.42`
 
-Folder Navigator search now shows one relevance-ranked list across folders and Markdown notes. Exact names come first, then close title matches and acronyms, then matches only in the path. Clear search to return to the usual grouped browsing view. Search stays on-device and keeps the existing folder scope, note visibility preferences, and modifier shortcuts.
+Folder Navigator follows the live folder tree. Search lists readable folder names before a separate Files/Notes section and keeps exact paths available. Search stays on-device and preserves folder scope, file visibility preferences, and modifier shortcuts.
 
 The source includes the previously local-only folder clipboard, file upload, and responsive search improvements so this update does not revert them.
 
